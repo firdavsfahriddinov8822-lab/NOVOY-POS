@@ -1,0 +1,10 @@
+{
+  "appId": "uz.novoy.pos",
+  "appName": "NOVOY POS",
+  "webDir": "dist",
+  "android": { "allowMixedContent": true, "backgroundColor": "#f6f0e7" },
+  "server": { "androidScheme": "https", "cleartext": true },
+  "plugins": {
+    "CapacitorUpdater": { "autoUpdate": false, "resetWhenUpdate": true, "autoDeleteFailed": true, "autoDeletePrevious": true, "appReadyTimeout": 15000, "statsUrl": "" }
+  }
+}

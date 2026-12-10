@@ -1,0 +1,1 @@
+{ "name": "NOVOY POS", "short_name": "NOVOY", "start_url": "/", "display": "standalone", "background_color": "#f6f0e7", "theme_color": "#bd6f12", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }] }

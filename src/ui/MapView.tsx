@@ -1,0 +1,42 @@
+import { useEffect, useRef } from 'react';
+import L from 'leaflet';
+
+export interface Marker { id: string; lat: number; lng: number; color: string; emoji: string; label: string; pulse?: boolean }
+
+export default function MapView({ markers, height = 320, onPick, picked, fit = true }: { markers: Marker[]; height?: number | string; onPick?: (lat: number, lng: number) => void; picked?: { lat: number; lng: number } | null; fit?: boolean }) {
+  const el = useRef<HTMLDivElement>(null);
+  const map = useRef<L.Map | null>(null);
+  const layer = useRef<L.LayerGroup | null>(null);
+  const fitted = useRef(false);
+  const pickRef = useRef(onPick); pickRef.current = onPick;
+
+  useEffect(() => {
+    if (!el.current) return;
+    const m = L.map(el.current, { zoomControl: false, attributionControl: true }).setView([41.3111, 69.2797], 12);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+    L.control.zoom({ position: 'bottomright' }).addTo(m);
+    layer.current = L.layerGroup().addTo(m);
+    m.on('click', ev => pickRef.current?.(ev.latlng.lat, ev.latlng.lng));
+    map.current = m;
+    setTimeout(() => m.invalidateSize(), 200);
+    return () => { m.remove(); map.current = null; };
+  }, []);
+
+  useEffect(() => {
+    const m = map.current, g = layer.current; if (!m || !g) return;
+    g.clearLayers();
+    const all = [...markers];
+    if (picked) all.push({ id: 'picked', lat: picked.lat, lng: picked.lng, color: '#d23c34', emoji: '📍', label: 'Tanlangan joy' });
+    for (const k of all) {
+      const icon = L.divIcon({ className: '', html: `<div class="pin ${k.pulse ? 'live-dot' : ''}" style="background:${k.color}"><span>${k.emoji}</span></div>`, iconSize: [34, 34], iconAnchor: [17, 34] });
+      L.marker([k.lat, k.lng], { icon }).bindTooltip(k.label, { direction: 'top', offset: [0, -30] }).addTo(g);
+    }
+    if (fit && all.length && !fitted.current) {
+      fitted.current = true;
+      if (all.length === 1) m.setView([all[0].lat, all[0].lng], 15);
+      else m.fitBounds(L.latLngBounds(all.map(k => [k.lat, k.lng] as [number, number])), { padding: [40, 40], maxZoom: 15 });
+    }
+  }, [markers, picked]);
+
+  return <div ref={el} style={{ height }} className="w-full rounded-2xl overflow-hidden bg-base-200" />;
+}

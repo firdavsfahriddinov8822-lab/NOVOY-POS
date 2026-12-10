@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">NOVOY POS</string>
+    <string name="title_activity_main">NOVOY POS</string>
+    <string name="package_name">uz.novoy.pos</string>
+    <string name="custom_url_scheme">uz.novoy.pos</string>
+</resources>
