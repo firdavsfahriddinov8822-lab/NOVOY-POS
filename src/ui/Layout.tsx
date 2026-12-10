@@ -84,7 +84,7 @@ export function Layout({ items, bottom, active, children }: { items: NavItem[]; 
 export function ConnText() {
   const e = useEngine();
   const q = e.pending.length + e.chatPending.length;
-  const map = { online: ['Onlayn', 'text-success', Wifi], connecting: ['Ulanmoqda…', 'opacity-60', Loader2], searching: ['Server qidirilmoqda…', 'opacity-60', Loader2], offline: ['Oflayn', 'text-warning', WifiOff], noserver: ['Server topilmadi', 'text-error', CloudOff] } as const;
+  const map = { online: ['Onlayn', 'text-success', Wifi], connecting: ['Ulanmoqda…', 'opacity-60', Loader2], searching: ['Server qidirilmoqda…', 'opacity-60', Loader2], offline: ['Oflayn', 'text-warning', WifiOff], ready: ['Server topildi', 'text-success', Wifi], noserver: ['Server topilmadi', 'text-error', CloudOff] } as const;
   const [t, c, I] = map[e.conn];
   return <div className={cx('flex items-center gap-1 text-[11px] font-bold', c)}><I size={12} className={e.conn === 'connecting' || e.conn === 'searching' ? 'animate-spin' : ''} />{t}{q > 0 && <span className="opacity-80"> · {q} ta navbatda</span>}</div>;
 }

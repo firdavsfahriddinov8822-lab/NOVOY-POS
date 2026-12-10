@@ -9,7 +9,7 @@ import { uid } from './format.ts';
 export const APP_VERSION: string = __APP_VERSION__;
 
 export interface Session { token: string; user: PublicUser; tenant: { id: string; name: string; tariff: string } | null; billing: BillingInfo | null; impersonated?: boolean }
-export type Conn = 'searching' | 'connecting' | 'online' | 'offline' | 'noserver';
+export type Conn = 'searching' | 'connecting' | 'online' | 'offline' | 'noserver' | 'ready';
 export interface Contact extends PublicUser { online?: boolean; canChat?: boolean }
 export interface Toast { id: number; text: string; kind: 'ok' | 'err' | 'info' }
 export interface Loc { lat: number; lng: number; acc?: number; speed?: number; ts: number }
@@ -87,7 +87,7 @@ class Engine {
     try {
       const d = await discover();
       this.base = d.base; this.via = d.via; this.fails = 0;
-      if (this.session) this.connect(); else { this.conn = 'offline'; this.changed(); }
+      if (this.session) this.connect(); else { this.conn = 'ready'; this.changed(); }
     } catch {
       this.conn = 'noserver'; this.changed();
       setTimeout(() => this.findServer(), Math.min(5000 * 2 ** this.retry++, 60_000));
