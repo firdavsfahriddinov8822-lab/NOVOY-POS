@@ -84,3 +84,5 @@ android/  Capacitor Android loyihasi · scripts/ PowerShell skriptlar · tests/ 
 ```
 
 Testlar: `npm test` · Brauzerda ishlab chiqish: `npm start` + `npm run dev`
+
+**Mega root parolini unutdingizmi?** Serverni to‘xtating (Ctrl+C), keyin: `npm run root -- firdavs YangiParol123` va `npm start`.
