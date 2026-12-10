@@ -4,8 +4,16 @@
 import { scryptSync, randomBytes, timingSafeEqual, createHash } from "node:crypto";
 
 // cloud/redis.ts
-var URL_ = () => process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || "";
-var TOKEN = () => process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || "";
+var pick = (...suffixes) => {
+  for (const sfx of suffixes) {
+    if (process.env[sfx]) return process.env[sfx];
+    const k = Object.keys(process.env).find((x) => x.endsWith("_" + sfx) && !x.includes("READ_ONLY"));
+    if (k && process.env[k]) return process.env[k];
+  }
+  return "";
+};
+var URL_ = () => pick("KV_REST_API_URL", "UPSTASH_REDIS_REST_URL");
+var TOKEN = () => pick("KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_TOKEN");
 var redisReady = () => !!(URL_() && TOKEN());
 async function pipe(cmds) {
   if (!cmds.length) return [];
