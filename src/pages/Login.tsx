@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useEngine, APP_VERSION } from '../lib/engine.ts';
 import { PhoneInput, Sheet, Field, cx } from '../ui/kit.tsx';
 import { ConnText } from '../ui/Layout.tsx';
@@ -19,6 +19,8 @@ export default function Login() {
   const [adv, setAdv] = useState(false);
   const [taps, setTaps] = useState(0);
   const [reg, setReg] = useState(false);
+  const [setup, setSetup] = useState(false);
+  useEffect(() => { if (e.base && e.mode === 'poll') fetch(e.base + '/api/setup').then(r => r.json()).then(j => setSetup(!!j.needsSetup)).catch(() => {}); }, [e.base]);
 
   const submit = async (ev: React.FormEvent) => {
     ev.preventDefault(); setErr(''); setBusy(true);
@@ -46,7 +48,7 @@ export default function Login() {
       </div>
 
       <div className="flex flex-col justify-center px-6 py-10 safe-t">
-        <form onSubmit={submit} className="w-full max-w-sm mx-auto rise">
+        {setup ? <FirstSetup /> : <form onSubmit={submit} className="w-full max-w-sm mx-auto rise">
           <div className="flex flex-col items-center text-center mb-8 lg:items-start lg:text-left">
             <img src="/icon.svg" onClick={() => { setTaps(t => t + 1); if (taps >= 4) { setRootMode(r => !r); setTaps(0); } }} className="size-20 rounded-[28px] shadow-xl shadow-primary/25 lg:hidden mb-5" alt="" />
             <h2 className="text-[28px] font-extrabold tracking-tight">Xush kelibsiz</h2>
@@ -76,7 +78,7 @@ export default function Login() {
           </div>
           <button type="button" className="btn btn-outline w-full mt-6 rounded-2xl" onClick={() => setReg(true)}><Store size={18} />Do‘kon akkaunti ochish</button>
           <p className="text-[11.5px] opacity-50 mt-4 text-center lg:text-left">Rolingiz (egasi, ishchi, dastavchik, do‘kon) raqamingizga qarab avtomatik ochiladi. Parolni unutsangiz — rahbaringizga murojaat qiling.</p>
-        </form>
+        </form>}
       </div>
       <Advanced open={adv} onClose={() => setAdv(false)} />
       <ShopRegister open={reg} onClose={() => setReg(false)} />
@@ -127,5 +129,31 @@ function ShopRegister({ open, onClose }: { open: boolean; onClose: () => void })
       <button type="button" className={cx('btn btn-sm', loc && 'btn-success')} onClick={here}><Crosshair size={15} />{loc ? 'Joylashuv olindi ✓' : 'Hozirgi joyim'}</button>
       {err && <div className="alert alert-error rounded-2xl py-2.5 text-sm font-semibold">{err}</div>}
     </Sheet>
+  );
+}
+
+function FirstSetup() {
+  const e = useEngine();
+  const [login, setLogin] = useState('firdavs');
+  const [phone, setPhone] = useState('');
+  const [pw, setPw] = useState(''); const [pw2, setPw2] = useState('');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
+  const go = async (ev: React.FormEvent) => {
+    ev.preventDefault(); setErr('');
+    if (pw !== pw2) return setErr('Parollar bir xil emas');
+    setBusy(true);
+    try { const s = await e.api('/api/setup', { body: { login, phone, password: pw } }); await e.setSession(s); e.toast('Mega root yaratildi ✓'); }
+    catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={go} className="w-full max-w-sm mx-auto rise space-y-3">
+      <div className="mb-6"><div className="badge badge-primary mb-3">Birinchi sozlash</div><h2 className="text-[28px] font-extrabold tracking-tight">Mega root yaratish</h2><p className="opacity-60 mt-1">Server yangi. O‘zingiz uchun bosh akkaunt yarating — bu faqat bir marta so‘raladi.</p></div>
+      <Field label="Login"><input className="input font-bold" value={login} onChange={x => setLogin(x.target.value.toLowerCase())} autoCapitalize="none" /></Field>
+      <Field label="Telefon raqam (shu bilan ham kirasiz)"><PhoneInput value={phone} onChange={setPhone} /></Field>
+      <Field label="Parol (kamida 8 belgi)"><input type="password" className="input" value={pw} onChange={x => setPw(x.target.value)} /></Field>
+      <Field label="Parolni takrorlang"><input type="password" className="input" value={pw2} onChange={x => setPw2(x.target.value)} /></Field>
+      {err && <div className="alert alert-error rounded-2xl py-2.5 text-sm font-semibold">{err}</div>}
+      <button className="btn btn-primary btn-lg w-full rounded-2xl" disabled={busy || pw.length < 8 || login.length < 3}>{busy ? <span className="loading loading-spinner" /> : <ShieldCheck size={20} />}Yaratish va kirish</button>
+    </form>
   );
 }
