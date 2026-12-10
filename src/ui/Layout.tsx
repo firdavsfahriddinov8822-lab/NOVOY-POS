@@ -5,7 +5,7 @@ import { applyUpdate, cmpVer } from '../lib/native.ts';
 import { cx, Sheet, Avatar } from './kit.tsx';
 import { go } from './store.ts';
 import { dateFull } from '../lib/format.ts';
-import { Wifi, WifiOff, Loader2, MoreHorizontal, AlertTriangle, Eye, Phone, PhoneOff, Mic, MicOff, Download, CloudOff } from 'lucide-react';
+import { Wifi, WifiOff, Loader2, MoreHorizontal, AlertTriangle, Eye, Phone, PhoneOff, Mic, MicOff, Download, CloudOff, Moon, Sun } from 'lucide-react';
 
 export interface NavItem { k: string; l: string; i: ComponentType<{ size?: number; strokeWidth?: number }>; badge?: number }
 
@@ -36,6 +36,7 @@ export function Layout({ items, bottom, active, children }: { items: NavItem[]; 
             <Avatar name={e.me?.name} src={e.me?.avatar} size={36} />
             <div className="min-w-0 grow"><div className="font-bold text-sm truncate">{e.me?.name}</div><ConnText /></div>
           </button>
+          <div className="flex justify-end -mt-1"><ThemeBtn /></div>
         </div>
       </aside>
 
@@ -44,6 +45,7 @@ export function Layout({ items, bottom, active, children }: { items: NavItem[]; 
           <div className="flex items-center gap-3 px-4 h-14">
             <img src="/icon.svg" className="size-8 rounded-xl" alt="" />
             <div className="min-w-0 grow"><div className="font-extrabold leading-none truncate">{e.session?.tenant?.name ?? 'NOVOY'}</div><div className="mt-0.5"><ConnText /></div></div>
+            <ThemeBtn />
             <button onClick={() => go('profile')}><Avatar name={e.me?.name} src={e.me?.avatar} size={34} /></button>
           </div>
         </header>
@@ -81,6 +83,12 @@ export function Layout({ items, bottom, active, children }: { items: NavItem[]; 
   );
 }
 
+function ThemeBtn() {
+  const [dark, setDark] = useState(() => (localStorage.getItem('novoy.theme') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'novoy-dark' : 'novoy')) === 'novoy-dark');
+  const flip = () => { const t = dark ? 'novoy' : 'novoy-dark'; localStorage.setItem('novoy.theme', t); document.documentElement.setAttribute('data-theme', t); setDark(!dark); };
+  return <button className="btn btn-ghost btn-circle btn-sm" onClick={flip} aria-label="Tungi rejim">{dark ? <Sun size={18} /> : <Moon size={18} />}</button>;
+}
+
 export function ConnText() {
   const e = useEngine();
   const q = e.pending.length + e.chatPending.length;
@@ -105,7 +113,7 @@ function Banners() {
   return (
     <div className="px-4 lg:px-8 pt-3 space-y-2 empty:hidden max-w-7xl mx-auto w-full">
       {e.session?.impersonated && (
-        <div className="alert alert-info py-2.5 rounded-2xl"><Eye size={18} /><span className="text-sm font-semibold grow">Ko‘rish rejimi: <b>{e.me?.name}</b> akkaunti (faqat o‘qish)</span><button className="btn btn-sm" onClick={() => e.logout()}>Mega root’ga qaytish</button></div>
+        <div className="alert alert-info py-2.5 rounded-2xl"><Eye size={18} /><span className="text-sm font-semibold grow">Mega root rejimi: <b>{e.me?.name}</b> akkauntida ishlayapsiz (to‘liq huquq)</span><button className="btn btn-sm" onClick={() => e.logout()}>Mega root’ga qaytish</button></div>
       )}
       {b && (b.state === 'warning' || b.state === 'grace') && e.me?.role === 'admin' && (
         <div className={cx('alert py-3 rounded-2xl', b.state === 'grace' ? 'alert-error' : 'alert-warning')}>

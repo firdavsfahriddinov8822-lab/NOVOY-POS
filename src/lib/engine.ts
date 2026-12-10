@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import type { BizEvent, BizState, ChatMsg, EventBody, PublicUser, BillingInfo, AppRelease } from '../../shared/types.ts';
 import { reduce, apply, validate, authorize, cloneState, emptyState, BizError } from '../../shared/reducer.ts';
 import { idbGet, idbSet } from './idb.ts';
-import { discover, markBad, IS_NATIVE, type DiscoverInfo } from './discover.ts';
+import { discover, markBad, modes, IS_NATIVE, type DiscoverInfo } from './discover.ts';
 import { uid } from './format.ts';
 
 export const APP_VERSION: string = __APP_VERSION__;
@@ -44,6 +44,19 @@ class Engine {
   lastSync = 0;
   myLoc: Loc | null = null;
   ver = 0;
+  mode: 'ws' | 'poll' = 'ws';
+  private outbox: any[] = [];
+  private pollT: ReturnType<typeof setTimeout> | null = null;
+  private polling = false;
+  private pollOn = false;
+  private locSince = 0;
+  private relAt = 0;
+  private usersVer = 0;
+  private quietSince = Date.now();
+  private vers: any = null;
+  private lastAlive = 0;
+  private lastFull = 0;
+  fastPoll = () => false;
 
   private ws: WebSocket | null = null;
   private listeners = new Set<Listener>();
@@ -75,6 +88,8 @@ class Engine {
     this.findServer();
     window.addEventListener('online', () => { if (this.conn !== 'online') this.reconnectSoon(200); });
     window.addEventListener('offline', () => { this.ws?.close(); this.conn = 'offline'; this.changed(); });
+    window.addEventListener('online', () => this.pollSoon(100));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.pollSoon(100); });
     setInterval(() => {
       if (this.ws?.readyState !== WebSocket.OPEN) return;
       if (Date.now() - this.lastMsg > 60_000) { this.ws.close(); return; } // jim qolgan ulanish
@@ -87,6 +102,7 @@ class Engine {
     try {
       const d = await discover();
       this.base = d.base; this.via = d.via; this.fails = 0;
+      this.mode = modes.get(d.base) ?? 'ws';
       if (this.session) this.connect(); else { this.conn = 'ready'; this.changed(); }
     } catch {
       this.conn = 'noserver'; this.changed();
@@ -123,10 +139,13 @@ class Engine {
     this.changed();
     this.connect();
   }
+  async refreshMe() {
+    try { const r = await this.api<Session>('/api/me'); if (this.session) { this.session = { ...this.session, user: r.user }; localStorage.setItem('novoy.session', JSON.stringify(this.session)); this.changed(); } } catch { /* oflayn */ }
+  }
   async logout(expired = false) {
     if (!expired) this.api('/api/logout', { method: 'POST' }).catch(() => {});
     const root = localStorage.getItem('novoy.rootSession');
-    this.ws?.close(); this.ws = null;
+    this.ws?.close(); this.ws = null; this.stopPoll(); this.outbox = [];
     this.session = null; localStorage.removeItem('novoy.session');
     this.resetMem();
     if (root && this.session === null && !expired) { localStorage.removeItem('novoy.rootSession'); await this.setSession(JSON.parse(root)); this.toast('Mega root rejimiga qaytdingiz', 'info'); return; }
@@ -136,12 +155,12 @@ class Engine {
   async impersonate(userId: string) {
     const s = await this.api<Session>('/api/root/impersonate/' + userId, { method: 'POST' });
     localStorage.setItem('novoy.rootSession', JSON.stringify(this.session));
-    this.ws?.close(); this.ws = null; this.resetMem();
+    this.ws?.close(); this.ws = null; this.stopPoll(); this.resetMem();
     await this.setSession(s);
   }
   private resetMem() {
     this.baseState = emptyState(); this.baseSeq = 0; this.events = []; this.archive = []; this.pending = []; this.confirmed = emptyState(); this.state = emptyState();
-    this.chat.clear(); this.chatPending = []; this.chatSeq = 0; this.users = []; this.online.clear(); this.locs.clear(); this.avail = {};
+    this.chat.clear(); this.chatPending = []; this.chatSeq = 0; this.locSince = 0; this.relAt = 0; this.usersVer = 0; this.vers = null; this.lastFull = 0; this.users = []; this.online.clear(); this.locs.clear(); this.avail = {};
   }
 
   // ---------------- lokal saqlash ----------------
@@ -193,9 +212,8 @@ class Engine {
     const me = this.me; if (!me) return null;
     const e = { ...body, id: uid(), ts: Date.now(), by: me.id } as BizEvent;
     try {
-      const err = authorize({ id: me.id, role: me.role, shopId: me.shopId }, e, this.state);
+      const err = authorize({ id: me.id, role: me.role, shopId: me.shopId, shopIds: me.shopIds }, e, this.state);
       if (err) throw new BizError(err);
-      if (this.session?.impersonated) throw new BizError('Ko‘rish rejimida yozib bo‘lmaydi');
       if (me.role === 'market' && e.type === 'order.create') {
         // Do'kon sex qoldig'ini ko'rmaydi — server yuborgan "bo'sh" miqdor bilan tekshiriladi, yakuniy tekshiruv serverda
         if (!e.items.length || e.items.some(i => !(i.qty > 0))) throw new BizError('Non sonini kiriting');
@@ -271,7 +289,73 @@ class Engine {
   couriers() { return this.users.filter(u => u.role === 'courier' && u.active); }
 
   // ---------------- tarmoq ----------------
-  private send(m: unknown) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m)); }
+  private send(m: any) {
+    if (this.mode === 'poll') {
+      if (m.t === 'loc') { this.outbox = this.outbox.filter(x => x.t !== 'loc'); this.outbox.push(m); }
+      else if (m.t === 'rpc' || m.t === 'rpcResult' || m.t === 'call') { this.outbox.push(m); this.pollSoon(50); }
+      else if (m.t === 'event' || m.t === 'chat') this.pollSoon(150);
+      return;
+    }
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m));
+  }
+
+  // ---------------- bulut rejimi: so'rab turish (Vercel) ----------------
+  private pollSoon(ms: number) {
+    if (!this.pollOn) return;
+    if (this.pollT) clearTimeout(this.pollT);
+    this.pollT = setTimeout(() => this.pollOnce(), ms);
+  }
+  private stopPoll() { this.pollOn = false; if (this.pollT) clearTimeout(this.pollT); this.pollT = null; }
+  private nextDelay() {
+    if (this.fastPoll() || this.rpcWait.size || this.outbox.length) return 1000;
+    if (document.hidden) return this.me?.role === 'courier' ? 20_000 : 60_000;
+    const quiet = Date.now() - this.quietSince;
+    return quiet < 60_000 ? 3000 : quiet < 300_000 ? 6000 : 12_000;
+  }
+  private async pollOnce() {
+    if (!this.pollOn || !this.session) return;
+    if (this.polling) { this.pollSoon(300); return; }
+    this.polling = true;
+    const signals = this.outbox.splice(0);
+    try {
+      const r = await fetch(this.base + '/api/sync', {
+        method: 'POST', cache: 'no-store',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + this.session.token },
+        body: JSON.stringify({ since: this.lastSeq, chatSince: this.chatSeq, locSince: this.locSince, relAt: this.relAt, usersVer: this.usersVer, events: this.pending.slice(0, 100), chats: this.chatPending.slice(0, 20), signals,
+          vers: this.vers, alive: Date.now() - this.lastAlive > 20_000, full: Date.now() - this.lastFull > 300_000 }),
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      if (Date.now() - this.lastAlive > 20_000) this.lastAlive = Date.now();
+      if (j.vers) this.vers = j.vers;
+      if (!j.quiet) this.lastFull = Date.now();
+      const first = this.conn !== 'online';
+      this.conn = 'online'; this.retry = 0; this.fails = 0; this.lastMsg = Date.now();
+      if (this.session && j.user) { this.session = { ...this.session, user: j.user, tenant: j.tenant, impersonated: j.impersonated }; localStorage.setItem('novoy.session', JSON.stringify(this.session)); }
+      let news = false;
+      for (const m of j.msgs as any[]) {
+        if (m.t === 'chatCursor') { if (m.seq > this.chatSeq) this.chatSeq = m.seq; continue; }
+        if (m.t === 'chat' && m.tsCursor) { for (const c of m.msgs) if (c.ts > this.chatSeq) this.chatSeq = c.ts; }
+        if (m.t === 'loc' && m.ts > this.locSince) this.locSince = m.ts;
+        if (m.t === 'release') this.relAt = m.release?.at ?? 0;
+        if (m.t === 'users') { this.usersVer = m.usersVer; this.loadUsers(); continue; }
+        if (m.t === 'events' && m.events.length || m.t === 'chat' && m.msgs.length || m.t === 'snapshot' || m.t === 'call' || m.t === 'rpc') news = true;
+        this.onMessage(m);
+        if (m.t === 'auth' || m.t === 'blocked') { this.stopPoll(); return; }
+      }
+      if (news) this.quietSince = Date.now();
+      if (first) this.changed();
+    } catch (err) {
+      if (!(err instanceof TypeError) && !(err as Error)?.message?.startsWith?.('HTTP') && (err as Error)?.name !== 'TimeoutError') console.error('sync', err);
+      // internet yo'q — yozuvlar telefonda kutadi, keyin o'zi yuboriladi
+      this.outbox.unshift(...signals.filter(x => x.t !== 'loc' && x.t !== 'call'));
+      if (this.conn === 'online') { this.conn = 'offline'; this.changed(); }
+      this.fails++;
+      if (this.fails >= 4) { this.fails = 0; this.polling = false; this.stopPoll(); markBad(this.base); this.findServer(); return; }
+    } finally { this.polling = false; }
+    this.pollSoon(this.conn === 'online' ? this.nextDelay() : Math.min(3000 * 2 ** Math.min(this.retry++, 3), 20_000));
+  }
   private reconnectT: ReturnType<typeof setTimeout> | null = null;
   reconnectSoon(ms = 1000) {
     if (this.reconnectT) clearTimeout(this.reconnectT);
@@ -280,6 +364,13 @@ class Engine {
   connect() {
     if (!this.session || this.blocked) return;
     if (!this.base) { this.findServer(); return; }
+    if (this.mode === 'poll') {
+      try { this.ws?.close(); } catch { /* */ }
+      this.ws = null;
+      if (this.conn !== 'online') { this.conn = 'connecting'; this.changed(); }
+      this.pollOn = true; this.pollSoon(0);
+      return;
+    }
     try { this.ws?.close(); } catch { /* */ }
     this.conn = 'connecting'; this.changed();
     const ws = new WebSocket(this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.session.token));
@@ -351,7 +442,8 @@ class Engine {
     const id = uid();
     return new Promise((ok, bad) => {
       if (this.conn !== 'online') return bad(new Error('Internet yo‘q'));
-      this.rpcWait.set(id, r => (r.error ? bad(new Error(r.error)) : ok(r.result)));
+      const t = setTimeout(() => { if (this.rpcWait.delete(id)) bad(new Error('Javob yo‘q')); }, 20_000);
+      this.rpcWait.set(id, r => { clearTimeout(t); r.error ? bad(new Error(r.error)) : ok(r.result); });
       this.send({ t: 'rpc', id, to, method, params });
     });
   }

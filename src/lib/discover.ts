@@ -24,10 +24,12 @@ export function normalize(u: string): string {
   return u;
 }
 
+export const modes = new Map<string, 'ws' | 'poll'>();
 async function probe(base: string, ms: number): Promise<string> {
   const r = await fetch(base + '/api/health', { signal: AbortSignal.timeout(ms), cache: 'no-store' });
   const j = await r.json();
   if (!r.ok || j.app !== 'novoy') throw new Error('not novoy');
+  modes.set(base, j.mode === 'cloud' ? 'poll' : 'ws');
   return base;
 }
 function firstOk(ps: Promise<string>[]): Promise<string> {
@@ -42,7 +44,7 @@ const bad = new Map<string, number>();
 export const markBad = (u: string) => bad.set(u, Date.now() + 5 * 60_000);
 const isBad = (u: string) => (bad.get(u) ?? 0) > Date.now();
 
-export interface DiscoverInfo { base: string; via: 'origin' | 'manual' | 'lan' | 'tunnel' | 'cache' }
+export interface DiscoverInfo { base: string; via: 'origin' | 'manual' | 'lan' | 'tunnel' | 'cache' | 'cloud' }
 export interface RegistryInfo { url: string | null; lan: string[]; online: boolean; updatedAt: number | null }
 
 export async function readRegistry(): Promise<RegistryInfo> {
@@ -59,7 +61,9 @@ export async function discover(): Promise<DiscoverInfo> {
     if (!localStorage.getItem(K_REG)) localStorage.setItem(K_REG, location.origin);
   }
   if (import.meta.env.DEV && !IS_NATIVE) return { base: import.meta.env.VITE_SERVER || 'http://localhost:8787', via: 'origin' };
-  // 2) qo'lda berilgan (yashirin sozlama)
+  // 2) Vercel bulut serveri (asosiy yo'l): manzil ilovaga o'rnatilgan — Wi‑Fi yoki mobil internet farqi yo'q
+  if (!manualServer() && !isBad(registryUrl())) { try { await probe(registryUrl(), 8000); return remember({ base: registryUrl(), via: 'cloud' }); } catch { /* noutbuk rejimi */ } }
+  // 3) qo'lda berilgan (yashirin sozlama)
   const manual = manualServer();
   if (manual && !isBad(manual)) { try { await probe(manual, 4000); return remember({ base: manual, via: 'manual' }); } catch { /* davom */ } }
   // 3) Vercel → tunnel + LAN (bir vaqtda, birinchi javob bergan yutadi; Wi‑Fi tezroq)

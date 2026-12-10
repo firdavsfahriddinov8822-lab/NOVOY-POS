@@ -7,12 +7,13 @@ import { zipSync } from 'fflate';
 
 const root = path.resolve(import.meta.dirname, '..');
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const VERCEL = process.argv.includes('--vercel');
 console.log(`→ v${version} yig'ilmoqda…`);
-execSync('npx vite build', { cwd: root, stdio: 'inherit' });
+if (!VERCEL) execSync('npx vite build', { cwd: root, stdio: 'inherit' });
 const files = {};
 const walk = (dir, rel = '') => { for (const f of fs.readdirSync(dir)) { const p = path.join(dir, f), r = rel ? rel + '/' + f : f; if (fs.statSync(p).isDirectory()) walk(p, r); else files[r] = fs.readFileSync(p); } };
 walk(path.join(root, 'dist'));
-const out = path.join(process.env.NOVOY_DATA ?? path.join(root, 'data'), 'app', `bundle-${version}.zip`);
+const out = VERCEL ? path.join(root, 'dist', 'app', `bundle-${version}.zip`) : path.join(process.env.NOVOY_DATA ?? path.join(root, 'data'), 'app', `bundle-${version}.zip`);
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, zipSync(files, { level: 9 }));
 console.log(`✓ ${path.relative(root, out)} (${Math.round(fs.statSync(out).size / 1024)} KB)\n  Endi: Mega root → Yangilanishlar → v${version} → Yuborish`);

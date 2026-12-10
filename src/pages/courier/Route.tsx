@@ -4,23 +4,48 @@ import { Page, Card, Sheet, Field, MoneyInput, Stepper, Empty, Seg, cx } from '.
 import { breadsOf, carTotal, openOrders, shopsOf, lines, sumQty } from '../../lib/sel.ts';
 import { priceFor } from '../../../shared/reducer.ts';
 import { som, ago } from '../../lib/format.ts';
-import { distanceM, speak, watchGps } from '../../lib/native.ts';
+import { distanceM, speak, watchGps, openLocationSettings } from '../../lib/native.ts';
 import { PAY_LABEL, type Line, type Order, type PayMethod } from '../../../shared/types.ts';
 import { Navigation, CheckCircle2, MapPin, Phone, Volume2, Plus } from 'lucide-react';
 import type { Marker } from '../../ui/MapView.tsx';
 
 const MapView = lazy(() => import('../../ui/MapView.tsx'));
 
-/** Dastavchik GPS kuzatuvi — ilova ochiq turganda doim ishlaydi */
+/** Dastavchik GPS kuzatuvi — doim yoqilgan bo'lishi shart. O'chsa, ilova bloklanadi. */
 export function CourierTracker() {
   const last = useRef(0);
-  useEffect(() => watchGps(p => {
-    const prev = engine.myLoc;
-    const moved = prev ? distanceM(prev, p) : 1e9;
-    engine.myLoc = p;
-    if (Date.now() - last.current > 15_000 || moved > 40) { last.current = Date.now(); engine.sendLoc(p); engine.changed(); }
-  }, err => { (engine as any).gpsError = err; engine.changed(); }), []);
-  return null;
+  const [err, setErr] = useState<string | null>(null);
+  const [noFix, setNoFix] = useState(false);
+  const [run, setRun] = useState(0);
+  useEffect(() => {
+    setErr(null); setNoFix(false);
+    const t = setTimeout(() => { if (!engine.myLoc || Date.now() - engine.myLoc.ts > 60_000) setNoFix(true); }, 40_000);
+    const stop = watchGps(p => {
+      setErr(null); setNoFix(false); (engine as any).gpsError = undefined;
+      const prev = engine.myLoc;
+      const moved = prev ? distanceM(prev, p) : 1e9;
+      engine.myLoc = p;
+      if (Date.now() - last.current > 15_000 || moved > 40) { last.current = Date.now(); engine.sendLoc(p); engine.changed(); }
+    }, e => { setErr(e); (engine as any).gpsError = e; engine.changed(); });
+    return () => { clearTimeout(t); stop(); };
+  }, [run]);
+  if (!err && !noFix) return null;
+  return (
+    <div className="fixed inset-0 z-[95] bg-base-100 flex flex-col items-center justify-center p-8 text-center safe-t">
+      <div className="size-24 rounded-[2rem] bg-error/12 text-error grid place-items-center mb-5 animate-pulse"><MapPin size={46} /></div>
+      <h1 className="text-2xl font-extrabold">GPS yoqilmagan</h1>
+      <p className="opacity-70 mt-2 max-w-xs">{err ?? 'Joylashuv aniqlanmayapti.'} Dastavchik uchun GPS doim yoqilgan bo‘lishi shart — novvoyxona va do‘konlar sizni xaritada ko‘rib turadi.</p>
+      <ol className="text-sm text-left mt-5 space-y-1.5 opacity-80 list-decimal list-inside">
+        <li>Telefonda <b>Joylashuv (GPS)</b> ni yoqing</li>
+        <li>NOVOY’ga <b>“Har doim ruxsat”</b> bering</li>
+        <li>Pastdagi “Qayta tekshirish” ni bosing</li>
+      </ol>
+      <div className="flex flex-col gap-2 w-full max-w-xs mt-6">
+        <button className="btn btn-primary btn-lg rounded-2xl" onClick={() => setRun(r => r + 1)}>Qayta tekshirish</button>
+        <button className="btn rounded-2xl" onClick={() => openLocationSettings()}>Sozlamalarni ochish</button>
+      </div>
+    </div>
+  );
 }
 
 export default function Route() {

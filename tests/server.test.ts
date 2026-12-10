@@ -115,11 +115,11 @@ test('to‘lanmasa blok: hamma chiqariladi; to‘lagach ochiladi', async () => {
   assert.equal((await api('/api/login', { phone: '901112244', password: 'Pass123' })).status, 200);
 });
 
-test('mega root akkauntga “ko‘rish” rejimida kiradi — yozish taqiqlangan', async () => {
+test('mega root akkauntga kiradi — to‘liq huquq bilan yozadi', async () => {
   const r = await api('/api/root/impersonate/' + T.adminId, {}, T.root); assert.equal(r.impersonated, true);
   const I = ws(r.token); await I.open; await I.wait(m => m.t === 'hello' && m.impersonated);
   const x = ev({ type: 'cash.move', dir: 'in', amount: 5, category: 'Boshqa', method: 'cash' }, T.adminId);
-  I.send({ t: 'event', e: x }); assert.match((await I.wait(m => m.t === 'reject')).error, /Ko‘rish rejimida/);
+  I.send({ t: 'event', e: x }); await I.wait(m => m.t === 'events' && m.events.some((y: any) => y.id === x.id));
   I.w.close();
 });
 

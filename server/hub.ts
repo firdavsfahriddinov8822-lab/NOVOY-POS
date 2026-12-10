@@ -12,7 +12,7 @@ const locs = new Map<string, { lat: number; lng: number; acc?: number; speed?: n
 const pendingRpc = new Map<string, { from: Client; timer: NodeJS.Timeout }>();
 
 const send = (c: Client, m: unknown) => { if (c.ws.readyState === WebSocket.OPEN) c.ws.send(JSON.stringify(m)); };
-const actorOf = (u: UserRec): Actor => ({ id: u.id, role: u.role, shopId: u.shopId });
+const actorOf = (u: UserRec): Actor => ({ id: u.id, role: u.role, shopId: u.shopId, shopIds: (u as any).shopIds });
 export const isOnline = (userId: string) => [...clients].some(c => c.u.id === userId);
 export const onlineIds = () => [...new Set([...clients].map(c => c.u.id))];
 
@@ -114,7 +114,6 @@ function handleEvent(c: Client, raw: BizEvent) {
   const e = { ...raw, by: c.u.id } as BizEvent; delete (e as { seq?: number }).seq;
   if (typeof e.id !== 'string' || !e.id || typeof e.type !== 'string') return send(c, { t: 'reject', id: raw?.id, error: 'Noto‘g‘ri yozuv' });
   if (l.ids.has(e.id)) { const ex = l.tail.find(x => x.id === e.id); return send(c, { t: 'events', events: ex ? [ex] : [] }); }
-  if (c.s.impersonatedBy) return send(c, { t: 'reject', id: e.id, error: 'Ko‘rish rejimida yozib bo‘lmaydi' });
   const now = Date.now();
   if (!Number.isFinite(e.ts) || e.ts > now + 5 * 60_000) e.ts = now;
   const err = authorize(c.actor, e, l.state);

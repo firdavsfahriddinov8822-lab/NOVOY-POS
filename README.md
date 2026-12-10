@@ -2,38 +2,35 @@
 
 Novvoyxonalar uchun to‘liq tizim: pishirish, kassa, dastavka, do‘konlar, ombor, moliya, hisobotlar, chat va qo‘ng‘iroq. Telefon ilovasi **server manzilini o‘zi topadi**, IP yoki domen so‘ramaydi.
 
-## Qanday ishlaydi (manzil avtomatik)
+## Qanday ishlaydi — server Vercel’da (noutbuk shart emas)
 
 ```
-Noutbuk (mega root server)  ──►  Cloudflare Tunnel (bepul, o‘zi ochiladi)
-          │                              │  https://….trycloudflare.com
-          └── manzilni yozadi ──►  Vercel: novoy-megaroot-fx.vercel.app
-                                         ▲
-Telefondagi ilova ── manzilni o‘qiydi ───┘  → serverga ulanadi (bitta Wi‑Fi’da bo‘lsa — Wi‑Fi orqali, tezroq)
+Telefon ilovasi (Wi‑Fi yoki mobil internet) ──►  https://novoy-pos.vercel.app  (server + sayt)
+                                                         │
+                                                  Upstash Redis (ma’lumotlar)
 ```
 
-- `npm start` bilan server yoqilganda o‘zi `cloudflared`ni yuklab oladi (bir marta), tunnel ochadi va manzilni Vercel’ga yozadi.
-- Ilovaga Vercel manzili oldindan yozilgan. U yerdan serverning hozirgi manzilini oladi.
-- Noutbuk o‘chiq bo‘lsa, telefonlar **oflayn ishlashda davom etadi**. Yozuvlar telefonda navbatda turadi va server qaytganda o‘zi yuboriladi.
+- Server **Vercel**’da ishlaydi, noutbuk yoqilmaydi. Manzil ilovaga oldindan yozilgan, foydalanuvchi IP yoki domen kiritmaydi.
+- Ilova serverdan har 4 soniyada yangiliklarni so‘raydi (qo‘ng‘iroq paytida har 1 soniyada).
+- **Oflayn:** internet bo‘lmasa, yozuvlar telefonda saqlanadi. Internet kelishi bilan saytga o‘zi yuboriladi.
+- Saytni brauzerda ochib ham ishlatish mumkin: https://novoy-pos.vercel.app
 
-## O‘rnatish (Windows, bir marta)
+## O‘rnatish (bir marta, 5 daqiqa)
 
-1. **Node.js 22.18+** o‘rnating: https://nodejs.org
-2. ZIP’ni oching, papkani VS Code’da oching, terminal (PowerShell):
-   ```powershell
-   npm install
-   powershell -ExecutionPolicy Bypass -File scripts\setup-vercel.ps1
-   ```
-   Skript quyidagilarni qiladi: Vercel’ga kiradi (bepul akkaunt), loyiha yaratadi va maxfiy kalit o‘rnatadi. Brauzerda **Upstash Redis**ni ulashni so‘raydi (Storage → Create → Upstash → Free → Connect, 1 daqiqa), keyin joylaydi (deploy). Natija `novoy.local.json` fayliga yoziladi.
-3. Serverni yoqish (har safar):
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\start.ps1
-   ```
-   Birinchi marta Mega root login va parolini so‘raydi.
-4. **Telefon:** `NOVOY-POS.apk`ni o‘rnating. ⚠ Eski NOVOY ilovasi bo‘lsa, **avval uni o‘chiring**: yangi ilova boshqa kalit bilan imzolangan, ustidan o‘rnatilmaydi.
-5. Telefon raqam va parol bilan kiring, rol avtomatik ochiladi.
+1. **Vercel → novoy-pos loyihasi → Storage → Create Database → Upstash (Redis) → Free → Connect.**
+2. **Settings → Environment Variables** bo‘limiga qo‘shing:
+   | Nomi | Qiymati |
+   |---|---|
+   | `MEGAROOT_LOGIN` | `firdavs` |
+   | `MEGAROOT_PASSWORD` | o‘zingizning kuchli parolingiz |
+   | `MEGAROOT_PHONE` | telefon raqamingiz (ixtiyoriy, masalan `901234567`) |
+3. **Deployments → Redeploy.** Har `git push`dan keyin Vercel o‘zi qayta joylaydi.
+4. Telefonga `NOVOY-POS.apk` o‘rnating (eski NOVOY bo‘lsa, avval uni o‘chiring). Keyin telefon raqam yoki login va parol bilan kiring.
 
-Agar Vercel `novoy-megaroot-fx` nomini bermasa, skript ogohlantiradi. U holda `novoy.config.json` dagi `registryUrl`ni o‘zgartirib, `scripts\build-apk.ps1` bilan APK’ni qayta yig‘ing. Yoki har bir telefonda kirish oynasidagi ⚙ → “Mega root manzili” maydoniga yozing.
+Parolni unutsangiz: Vercel’da `MEGAROOT_PASSWORD`ni o‘zgartirib, Redeploy qiling. Yangi parol darhol ishlaydi.
+
+### Noutbuk rejimi (ixtiyoriy, eski usul)
+`npm start` — server noutbukda ishlaydi (WebSocket, Cloudflare tunnel). Faqat Vercel ishlatmasangiz kerak bo‘ladi.
 
 ## Rollar va imkoniyatlar
 
@@ -47,26 +44,40 @@ Agar Vercel `novoy-megaroot-fx` nomini bermasa, skript ogohlantiradi. U holda `n
 
 Barcha rollarda: chat (matn, rasm, ovozli xabar), ilova ichida audio qo‘ng‘iroq, tungi rejim va profil.
 
+**Do‘konlar o‘zi ro‘yxatdan o‘tadi:** kirish oynasida **“Do‘kon akkaunti ochish”** tugmasini bosib, novvoyxona kodini, do‘kon nomini, telefonini, parolini va joylashuvini kiritadi. Kodni admin **Sozlamalar → Do‘konlar uchun kod** bo‘limida beradi va istalgan vaqtda o‘zgartira oladi. Do‘kon faqat o‘z do‘koni uchun non buyurtma qila oladi, chati faqat dastavchik va admin bilan. Bitta akkauntga 4 tagacha filial qo‘shiladi.
+
+**Dastavchik GPS’i doim yoqiq:** ilova fonda yoki yopiq bo‘lsa ham joylashuv yuboriladi (telefonda “NOVOY dastavka” bildirishnomasi turadi). GPS o‘chirilsa yoki ruxsat berilmasa, ilova bloklanadi. Admin xaritada “GPS ma’lumoti kelmayapti” ogohlantirishini ko‘radi.
+
 **Obuna:** to‘lov muddatidan 3 kun oldin egasiga yopilmaydigan ogohlantirish chiqadi. Muddat o‘tgach 2 kun muhlat beriladi, keyin egasi va barcha xodimlari bloklanadi. To‘lov qilinsa, darhol ochiladi.
 
 ## Yangilanish (Telegram uslubida)
 
 1. `package.json`dagi versiyani oshiring (3.0.0 → 3.0.1).
-2. `npm run release`: `data/app/bundle-3.0.1.zip` yaratiladi.
-3. Mega root → Yangilanishlar → “Yuborish”. Telefonlarda “Yangilanish keldi → Yangilash” chiqadi va ilova APK’siz yangilanadi.
+2. Noutbukda `npm run release` — `data/app/bundle-3.0.1.zip` yaratiladi.
+3. Mega root → **Yangilanishlar → “Noutbukdan fayl yuklash”** → shu zip (yoki yangi `.apk`) → **Yuborish**.
+4. Telefonlarda “Yangilanish keldi → Yangilash” chiqadi. Ilova APK’ni qayta o‘rnatmasdan yangilanadi.
+
+## Mega root — to‘liq huquq
+
+- Istalgan akkauntga **kirib ishlash** (ko‘rish rejimi emas, yozish ham mumkin).
+- Rol o‘zgartirish, bloklash, butunlay o‘chirish. Novvoyxonani barcha ma’lumotlari bilan o‘chirish.
+- Tarif chegarasisiz foydalanuvchi qo‘shish.
+- **Audit:** har bir kirish, chiqish va muvaffaqiyatsiz urinish (noto‘g‘ri parol) yoziladi. Har yozuvda **haqiqiy IP**, shahar va qurilma (Android ilova, brauzer, Windows…) ko‘rinadi.
 
 Native qism (plaginlar, ruxsatlar) o‘zgarganda `scripts\build-apk.ps1` bilan yangi APK yig‘ish kerak (Android Studio kerak). Imzo kaliti `keys/novoy-release.jks` faylida, **uni yo‘qotmang**: keyingi APK’lar shu kalit bilan imzolanmasa, telefonga ustidan o‘rnatilmaydi.
 
 ## Ma’lumotlar qayerda
 
 - **Telefonda** (IndexedDB): to‘liq tarix. Internet bo‘lmasa ham ishlaydi.
-- **Serverda** (`data/`): akkauntlar, joriy hisoblar va oxirgi 30 kunlik yozuvlar (`RETENTION_DAYS`). Do‘kon faqat o‘ziga tegishli ma’lumotni oladi.
+- **Serverda** (Upstash Redis): akkauntlar, joriy hisoblar va oxirgi 5000 ta yozuv. Eskilari umumiy hisobga yig‘iladi. Do‘kon faqat o‘ziga tegishli ma’lumotni oladi.
 - **Zaxira:** Sozlamalar → Shifrlangan zaxira. Parol faqat sizda bo‘ladi, server uni ochib o‘qiy olmaydi.
 - Parollar scrypt bilan bir tomonlama shifrlangan. Login urinishlari cheklangan.
 
 ## Halol eslatmalar
 
-- **Bepul Cloudflare tunnel** uchun Cloudflare uzluksiz ishlashga kafolat bermaydi. Server tunnelni har 4 daqiqada tekshiradi va uzilsa qayta ochadi. Manzil o‘zgarsa, telefonlar yangisini Vercel’dan o‘zi oladi.
+- **Vercel bepul tarifi:** oyiga taxminan 1 mln so‘rov. 10–15 ta telefon uchun yetadi. Ko‘paysa, ilova o‘zi sekinroq so‘raydi (8 s), yoki Vercel Pro’ga o‘tasiz.
+- **Upstash bepul:** 256 MB va kuniga 10 000 buyruq (2025 limitlari). Ko‘p faol novvoyxonalarda pullik tarif ($0.2/100k buyruq) kerak bo‘lishi mumkin.
+- (Noutbuk rejimi) **Bepul Cloudflare tunnel** uchun Cloudflare uzluksiz ishlashga kafolat bermaydi. Server tunnelni har 4 daqiqada tekshiradi va uzilsa qayta ochadi. Manzil o‘zgarsa, telefonlar yangisini Vercel’dan o‘zi oladi.
   Doimiy domen kerak bo‘lsa: Cloudflare’da named tunnel yarating, keyin `$env:CLOUDFLARE_TUNNEL_TOKEN="..."; $env:PUBLIC_URL="https://novoy.uz"; npm start`.
 - **Noutbuk 24/7 ishlamasa**, telefonlar o‘sha paytda oflayn ishlaydi. Serverni doimiy ishlatish uchun uni VPS’ga qo‘yish mumkin (`PUBLIC_URL` bilan).
 - **Qo‘ng‘iroq** turli mobil tarmoqlarda ulanmasa, TURN server kerak bo‘ladi (`VITE_TURN_URL/USER/PASS`).
@@ -78,7 +89,7 @@ Native qism (plaginlar, ruxsatlar) o‘zgarganda `scripts\build-apk.ps1` bilan y
 ```
 shared/   turlar, hisob-kitob (reducer), ruxsatlar, obuna — server ham, ilova ham ishlatadi
 server/   index.ts, http.ts (API), hub.ts (WebSocket: sinxron, chat, GPS, RPC, qo‘ng‘iroq), tunnel.ts, db.ts, auth.ts
-vercel/   mega root manzili (api/server, api/register) — Upstash Redis
+cloud/    Vercel serveri (app.ts) → api/novoy.js ga yig‘iladi (npm run cloud) · Upstash Redis
 src/      React + DaisyUI ilova: lib/engine.ts (oflayn-birinchi), lib/discover.ts (serverni topish), pages/{root,admin,worker,courier,market,common}
 android/  Capacitor Android loyihasi · scripts/ PowerShell skriptlar · tests/ 16 ta avtomatik test
 ```

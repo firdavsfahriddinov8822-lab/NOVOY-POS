@@ -128,7 +128,7 @@ function Voice({ src, sec, mine }: { src: string; sec?: number; mine: boolean })
   return (
     <div className="flex items-center gap-2 min-w-[180px] py-1">
       <button className={cx('btn btn-circle btn-sm', mine ? 'bg-primary-content text-primary border-0' : 'btn-primary')} onClick={() => { if (!a.current) return; if (play) a.current.pause(); else a.current.play(); }}>{play ? <Pause size={15} /> : <Play size={15} />}</button>
-      <div className="grow h-1.5 rounded-full bg-current/20 overflow-hidden"><div className="h-full bg-current rounded-full" style={{ width: `${p * 100}%` }} /></div>
+      <div className="grow flex items-center gap-[2px] h-7">{Array.from({ length: 28 }, (_, i) => { const h = 25 + Math.abs(Math.sin(i * 1.7 + (sec ?? 1))) * 75; return <span key={i} className="w-[3px] rounded-full bg-current transition-opacity" style={{ height: `${h}%`, opacity: i / 28 <= p ? 1 : 0.35 }} />; })}</div>
       <span className="text-xs num opacity-80">{sec ?? 0}s</span>
       <audio ref={a} src={src} onPlay={() => setPlay(true)} onPause={() => setPlay(false)} onEnded={() => { setPlay(false); setP(0); }} onTimeUpdate={x => setP(x.currentTarget.currentTime / (x.currentTarget.duration || sec || 1))} hidden />
     </div>

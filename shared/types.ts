@@ -6,7 +6,7 @@ export const PAY_LABEL: Record<PayMethod, string> = { cash: 'Naqd', card: 'Karta
 
 export interface PublicUser {
   id: string; phone: string; name: string; role: Role; tenantId: string | null;
-  active: boolean; avatar?: string; shopId?: string; createdAt: number; lastSeen?: number;
+  active: boolean; avatar?: string; shopId?: string; shopIds?: string[]; createdAt: number; lastSeen?: number;
 }
 
 export type Tariff = 'start' | 'standart' | 'premium';
@@ -18,7 +18,7 @@ export const TARIFFS: Record<Tariff, { label: string; price: number; users: numb
 
 export interface Tenant {
   id: string; name: string; address: string; ownerId: string; tariff: Tariff;
-  paidUntil: number; manualBlock: boolean; createdAt: number; note?: string;
+  paidUntil: number; manualBlock: boolean; createdAt: number; note?: string; joinCode?: string;
   payments: { at: number; amount: number; months: number; until: number; note?: string }[];
 }
 

@@ -1,7 +1,8 @@
+import { useMemo, useState } from 'react';
 import { useEngine } from '../../lib/engine.ts';
-import { Page, Card, Stat, Bars, Avatar, Empty, cx } from '../../ui/kit.tsx';
+import { Page, Card, Stat, Bars, Avatar, Empty, Seg, cx } from '../../ui/kit.tsx';
 import { som, todayKey, shiftDay, dayLabel, ago } from '../../lib/format.ts';
-import { breadsOf, openOrders, materialsOf, carTotal } from '../../lib/sel.ts';
+import { breadsOf, openOrders, materialsOf, carTotal, periodReport } from '../../lib/sel.ts';
 import { totalDebt, reserved } from '../../../shared/reducer.ts';
 import { go } from '../../ui/store.ts';
 import { TrendingUp, Wallet, Receipt, Flame, Truck, Undo2, AlertTriangle, Coins, ShoppingCart, ClipboardList } from 'lucide-react';
@@ -9,8 +10,15 @@ import { TrendingUp, Wallet, Receipt, Flame, Truck, Undo2, AlertTriangle, Coins,
 export default function Dashboard() {
   const e = useEngine(); const s = e.state;
   const t = todayKey();
-  const d = s.daily[t] ?? { sales: 0, collected: 0, toDebt: 0, expenses: 0, income: 0, baked: 0, sold: 0, delivered: 0, returned: 0, cogs: 0, writeoff: 0 };
-  const y = s.daily[shiftDay(t, -1)];
+  const [per, setPer] = useState<'today' | 'yest' | 'week' | 'month' | 'all'>('today');
+  const range: [string, string] = per === 'today' ? [t, t] : per === 'yest' ? [shiftDay(t, -1), shiftDay(t, -1)] : per === 'week' ? [shiftDay(t, -6), t] : per === 'month' ? [shiftDay(t, -29), t] : ['2000-01-01', t];
+  const r = useMemo(() => periodReport(e.history(), s, range[0], range[1]), [e.ver, per]);
+  const d = { sales: r.sales, collected: r.collected, toDebt: r.toDebt, expenses: r.expenses, baked: r.baked, sold: r.sold, delivered: r.delivered, returned: r.returned, cogs: r.cogs };
+  const y = per === 'today' ? s.daily[shiftDay(t, -1)] : undefined;
+  const label = { today: 'Bugungi', yest: 'Kechagi', week: '7 kunlik', month: '30 kunlik', all: 'Jami' }[per];
+  const topBreads = Object.entries(r.byBread).sort((a, b) => b[1].sum - a[1].sum).slice(0, 5);
+  const topMax = Math.max(1, ...topBreads.map(([, v]) => v.sum));
+  const couriersRank = Object.entries(r.byCourier).sort((a, b) => b[1].collected - a[1].collected).slice(0, 5);
   const days = Array.from({ length: 14 }, (_, i) => shiftDay(t, i - 13));
   const breads = breadsOf(s);
   const low = breads.filter(b => b.minStock > 0 && (s.stock[b.id] ?? 0) < b.minStock);
@@ -18,14 +26,15 @@ export default function Dashboard() {
   const team = e.users.filter(u => u.role !== 'market');
   const orders = openOrders(s);
   const cash = s.money.cash;
-  const delta = (a: number, b?: number) => (b ? `${a >= b ? '▲' : '▼'} ${Math.abs(Math.round(((a - b) / (b || 1)) * 100))}% kechaga nisbatan` : 'Bugun');
+  const delta = (a: number, b?: number) => (b ? `${a >= b ? '▲' : '▼'} ${Math.abs(Math.round(((a - b) / (b || 1)) * 100))}% kechaga nisbatan` : `${range[0] === range[1] ? '' : range[0] + ' — '}${range[1]}`);
   const profit = d.sales - d.cogs - d.expenses;
 
   return (
-    <Page title="Bosh sahifa" sub={`${s.settings.name} · bugun`} wide actions={<button className="btn btn-primary btn-sm lg:btn-md" onClick={() => go('pos')}><ShoppingCart size={17} />Kassa</button>}>
+    <Page title="Bosh sahifa" sub={s.settings.name} wide actions={<button className="btn btn-primary btn-sm lg:btn-md" onClick={() => go('pos')}><ShoppingCart size={17} />Kassa</button>}>
+      <Seg value={per} onChange={setPer} items={[['today', 'Bugun'], ['yest', 'Kecha'], ['week', 'Shu hafta'], ['month', 'Shu oy'], ['all', 'Hammasi']]} />
       <div className="hero-grad rounded-[1.5rem] p-5 lg:p-6 relative overflow-hidden">
         <div className="relative z-10 grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="col-span-2 lg:col-span-1"><div className="text-sm font-semibold opacity-80">Bugungi savdo</div><div className="num text-[34px] font-extrabold tracking-tight leading-tight">{som(d.sales)} <span className="text-base opacity-70">so‘m</span></div><div className="text-xs opacity-80 font-semibold">{delta(d.sales, y?.sales)}</div></div>
+          <div className="col-span-2 lg:col-span-1"><div className="text-sm font-semibold opacity-80">{label} savdo</div><div className="num text-[34px] font-extrabold tracking-tight leading-tight">{som(d.sales)} <span className="text-base opacity-70">so‘m</span></div><div className="text-xs opacity-80 font-semibold">{delta(d.sales, y?.sales)}</div></div>
           <div><div className="text-xs font-semibold opacity-75">Kelgan pul</div><div className="num text-xl font-extrabold">{som(d.collected)}</div></div>
           <div><div className="text-xs font-semibold opacity-75">Qarzga ketdi</div><div className="num text-xl font-extrabold">{som(d.toDebt)}</div></div>
           <div><div className="text-xs font-semibold opacity-75">Taxminiy foyda</div><div className="num text-xl font-extrabold">{som(profit)}</div></div>
@@ -60,6 +69,25 @@ export default function Dashboard() {
               </div>
             );
           })}</div> : <Empty title="Non turlari yo‘q" text="Ombor → Non turlari bo‘limida qo‘shing" action={<button className="btn btn-sm btn-primary" onClick={() => go('stock')}>Qo‘shish</button>} />}
+        </Card>
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Card title="Eng ko‘p sotilgan non">
+          {topBreads.length ? <div className="space-y-3">{topBreads.map(([id, v]) => (
+            <div key={id}><div className="flex justify-between text-sm"><span className="font-bold">{s.breads[id]?.name ?? '—'}</span><span className="num opacity-70">{som(v.qty)} dona · <b>{som(v.sum)}</b> so‘m</span></div>
+              <div className="h-2 rounded-full bg-base-200 mt-1.5 overflow-hidden"><div className="h-full rounded-full" style={{ width: `${(v.sum / topMax) * 100}%`, background: s.breads[id]?.color ?? 'var(--color-primary)' }} /></div></div>
+          ))}</div> : <div className="text-sm opacity-50 py-4 text-center">Bu davrda savdo yo‘q</div>}
+        </Card>
+        <Card title="Dastavchiklar reytingi">
+          {couriersRank.length ? <div className="divide-y divide-base-300/60">{couriersRank.map(([id, v], i) => (
+            <div key={id} className="flex items-center gap-3 py-2.5">
+              <span className={cx('size-7 rounded-full grid place-items-center text-xs font-extrabold', i === 0 ? 'bg-primary text-primary-content' : 'bg-base-200')}>{i + 1}</span>
+              <Avatar name={e.nameOf(id)} src={e.user(id)?.avatar} size={32} />
+              <div className="grow min-w-0"><div className="font-bold text-sm truncate">{e.nameOf(id)}</div><div className="text-xs opacity-60 num">{som(v.delivered)} dona · qaytdi {som(v.returned)}</div></div>
+              <span className="num font-extrabold text-success">{som(v.collected)}</span>
+            </div>
+          ))}</div> : <div className="text-sm opacity-50 py-4 text-center">Bu davrda yetkazish yo‘q</div>}
         </Card>
       </div>
 

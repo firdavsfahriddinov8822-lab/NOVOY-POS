@@ -1,10 +1,10 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useEngine } from '../../lib/engine.ts';
 import { Page, Card, Field, NumInput, PhoneInput } from '../../ui/kit.tsx';
 import { encrypt, decrypt } from '../../lib/backup.ts';
 import { downloadFile } from '../../lib/native.ts';
 import { ago, dateFull, todayKey } from '../../lib/format.ts';
-import { Save, CloudUpload, Download, Upload, ShieldCheck } from 'lucide-react';
+import { Save, CloudUpload, Download, Upload, ShieldCheck, Store, Copy } from 'lucide-react';
 import type { Settings as S } from '../../../shared/types.ts';
 
 const MapView = lazy(() => import('../../ui/MapView.tsx'));
@@ -36,6 +36,9 @@ export default function Settings() {
   };
   const restoreServer = async () => { try { const b = await e.api<Blob>('/api/backup'); await restore(await b.arrayBuffer()); } catch (x) { e.toast((x as Error).message, 'err'); } };
   const last = Number(localStorage.getItem('novoy.backupAt') || 0);
+  const [code, setCode] = useState(''); const [code0, setCode0] = useState('');
+  useEffect(() => { e.api<{ joinCode: string }>('/api/tenant').then(r => { setCode(r.joinCode); setCode0(r.joinCode); }).catch(() => {}); }, []);
+  const saveCode = async () => { try { const r = await e.api<{ joinCode: string }>('/api/tenant', { method: 'PATCH', body: { joinCode: code } }); setCode(r.joinCode); setCode0(r.joinCode); e.toast('Kod saqlandi'); } catch (x) { e.toast((x as Error).message, 'err'); } };
 
   return (
     <Page title="Sozlamalar" actions={<button className="btn btn-primary btn-sm lg:btn-md" onClick={save}><Save size={17} />Saqlash</button>}>
@@ -47,6 +50,14 @@ export default function Settings() {
           <Field label="Chek pastidagi yozuv"><input className="input" value={f.receiptFooter} onChange={x => setF({ ...f, receiptFooter: x.target.value })} /></Field>
         </div>
         <div className="mt-3"><Field label="Novvoyxona joylashuvi (xaritaga bosing)"><Suspense fallback={<div className="h-[230px] skeleton" />}><MapView markers={[]} height={230} picked={f.lat ? { lat: f.lat, lng: f.lng! } : null} onPick={(lat, lng) => setF(x => ({ ...x, lat, lng }))} /></Suspense></Field></div>
+      </Card>
+      <Card title={<span className="flex items-center gap-2"><Store size={17} className="text-primary" />Do‘konlar uchun ro‘yxatdan o‘tish kodi</span>}>
+        <p className="text-sm opacity-70 mb-3">Do‘kon egasi ilovada “Do‘kon akkaunti ochish” ni bosib, shu kodni yozadi. Shunda u sizning novvoyxonangizga ulanadi va faqat o‘z do‘koni uchun non buyurtma qila oladi. Kodni istalgan vaqtda o‘zgartirishingiz mumkin.</p>
+        <div className="flex gap-2">
+          <input className="input font-extrabold tracking-widest uppercase text-lg" value={code} onChange={x => setCode(x.target.value.toUpperCase())} />
+          <button className="btn btn-square" onClick={() => navigator.clipboard?.writeText(code).then(() => e.toast('Nusxalandi'))}><Copy size={17} /></button>
+          <button className="btn btn-primary" disabled={code === code0 || code.length < 4} onClick={saveCode}>Saqlash</button>
+        </div>
       </Card>
       <Card title="Dastavka va ombor">
         <div className="grid sm:grid-cols-2 gap-3">

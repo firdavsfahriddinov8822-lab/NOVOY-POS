@@ -221,13 +221,16 @@ export const CAN: Record<Role, EventType[]> = {
   market: ['order.create', 'order.cancel'],
 };
 
-export interface Actor { id: string; role: Role; shopId?: string }
+export interface Actor { id: string; role: Role; shopId?: string; shopIds?: string[] }
+/** Do'kon akkauntiga tegishli do'konlar (filiallar) */
+export const myShops = (a: Actor): string[] => (a.shopIds?.length ? a.shopIds : a.shopId ? [a.shopId] : []);
 export function authorize(a: Actor, e: BizEvent, s: BizState): string | null {
   if (!CAN[a.role].includes(e.type)) return 'Ruxsat yo‘q';
   if (e.by !== a.id) return 'Noto‘g‘ri muallif';
   if (a.role === 'market') {
-    if (e.type === 'order.create' && e.shopId !== a.shopId) return 'Faqat o‘z do‘koningiz uchun';
-    if (e.type === 'order.cancel') { const o = s.orders[e.orderId]; if (!o || o.shopId !== a.shopId || o.status !== 'new') return 'Bekor qilib bo‘lmaydi'; }
+    const mine = myShops(a);
+    if (e.type === 'order.create' && !mine.includes(e.shopId)) return 'Faqat o‘z do‘koningiz uchun';
+    if (e.type === 'order.cancel') { const o = s.orders[e.orderId]; if (!o || !mine.includes(o.shopId) || o.status !== 'new') return 'Bekor qilib bo‘lmaydi'; }
   }
   if (a.role === 'courier' && (e.type === 'courier.load' || e.type === 'courier.unload') && e.courierId !== a.id) return 'Faqat o‘z mashinangiz';
   if (a.role === 'courier' && e.type === 'debt.pay' && e.target !== 'shop') return 'Ruxsat yo‘q';
@@ -237,12 +240,13 @@ export function authorize(a: Actor, e: BizEvent, s: BizState): string | null {
 /** Do'kon (market) faqat o'ziga tegishli hodisalarni ko'radi. */
 export function visibleTo(a: Actor, e: BizEvent, s?: BizState): boolean {
   if (a.role !== 'market') return true;
+  const mine = myShops(a);
   switch (e.type) {
     case 'bread.upsert': case 'settings.set': return true;
-    case 'shop.upsert': return e.shopId === a.shopId;
-    case 'order.create': case 'delivery.complete': return e.shopId === a.shopId;
-    case 'order.assign': case 'order.cancel': return s?.orders[e.orderId]?.shopId === a.shopId;
-    case 'debt.pay': return e.target === 'shop' && e.key === a.shopId;
+    case 'shop.upsert': return mine.includes(e.shopId);
+    case 'order.create': case 'delivery.complete': return mine.includes(e.shopId);
+    case 'order.assign': case 'order.cancel': return mine.includes(s?.orders[e.orderId]?.shopId ?? '-');
+    case 'debt.pay': return e.target === 'shop' && mine.includes(e.key);
     default: return false;
   }
 }

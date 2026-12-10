@@ -5,7 +5,7 @@ import { ago, dt } from '../../lib/format.ts';
 import { registryUrl, readRegistry, type RegistryInfo } from '../../lib/discover.ts';
 import { Globe, RefreshCw, Save, CheckCircle2, XCircle, Loader2, Laptop, Cloud } from 'lucide-react';
 
-interface S { version: string; uptime: number; lan: string[]; tunnel: { mode: string; url: string | null; state: string; error?: string; registry: string; registryError?: string; registeredAt?: number; since?: number }; config: { registryUrl: string; hasSecret: boolean; tunnel: boolean } }
+interface S { mode?: string; version: string; uptime: number; lan: string[]; tunnel: { mode: string; url: string | null; state: string; error?: string; registry: string; registryError?: string; registeredAt?: number; since?: number }; config: { registryUrl: string; hasSecret: boolean; tunnel: boolean } }
 
 export default function ServerPage() {
   const e = useEngine();
@@ -19,6 +19,16 @@ export default function ServerPage() {
   const save = async () => { try { await e.api('/api/root/config', { body: { registryUrl: url, registrySecret: secret || undefined } }); e.toast('Saqlandi — manzil Vercel’ga yozilmoqda'); setSecret(''); setTimeout(() => { load(); check(); }, 1500); } catch (x) { e.toast((x as Error).message, 'err'); } };
   const t = s?.tunnel;
   const Ok = ({ ok, wait }: { ok: boolean; wait?: boolean }) => wait ? <Loader2 size={18} className="animate-spin opacity-60" /> : ok ? <CheckCircle2 size={18} className="text-success" /> : <XCircle size={18} className="text-error" />;
+  if (s && (s as any).mode === 'cloud') return (
+    <Page title="Server" sub="Vercel bulut serveri">
+      <div className="panel p-5 space-y-3">
+        <div className="flex items-center gap-4"><div className="size-12 rounded-2xl crust grid place-items-center"><Cloud size={24} /></div><div><div className="font-extrabold text-lg">Vercel · v{s.version}</div><div className="text-sm opacity-60 break-all">{e.base}</div></div></div>
+        <div className="flex items-center gap-3"><Ok ok /><div className="text-sm"><b>Server doim ishlaydi</b> — noutbuk shart emas. Telefonlar Wi‑Fi yoki mobil internetdan ulanadi.</div></div>
+        <div className="flex items-center gap-3"><Ok ok /><div className="text-sm"><b>Ma’lumotlar</b> — Upstash Redis (Vercel Storage).</div></div>
+        <div className="flex items-center gap-3"><Ok ok /><div className="text-sm"><b>Oflayn</b> — internet yo‘q paytda yozuvlar telefonda saqlanadi va internet kelishi bilan o‘zi yuboriladi.</div></div>
+      </div>
+    </Page>
+  );
   return (
     <Page title="Server" sub="Telefonlar serverni avtomatik topishi uchun">
       <div className="panel p-5">

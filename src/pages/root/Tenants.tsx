@@ -6,7 +6,7 @@ import { TARIFFS, type Tariff, type BillingInfo, type PublicUser } from '../../.
 import { Plus, Search, Building2, Users, Wifi, AlertTriangle, Lock, Unlock, Eye, KeyRound, Power, CreditCard, Smartphone, Banknote } from 'lucide-react';
 
 interface TU extends PublicUser { online: boolean }
-interface T { id: string; name: string; address: string; tariff: Tariff; paidUntil: number; manualBlock: boolean; createdAt: number; note?: string; billing: BillingInfo; owner: PublicUser | null; users: TU[]; online: number; payments: { at: number; amount: number; months: number; until: number; note?: string }[]; stats: { events: number; debt: number; breads: number; shops: number; lastEvent?: number; today: { sales: number } | null }; backup: { at: number; size: number } | null }
+interface T { joinCode?: string; id: string; name: string; address: string; tariff: Tariff; paidUntil: number; manualBlock: boolean; createdAt: number; note?: string; billing: BillingInfo; owner: PublicUser | null; users: TU[]; online: number; payments: { at: number; amount: number; months: number; until: number; note?: string }[]; stats: { events: number; debt: number; breads: number; shops: number; lastEvent?: number; today: { sales: number } | null }; backup: { at: number; size: number } | null }
 interface O { tenants: T[]; totals: { tenants: number; users: number; online: number; blocked: number; due: number; mrr: number; paidThisMonth: number } }
 
 const BS = { active: ['Faol', 'badge-success'], warning: ['To‘lov yaqin', 'badge-warning'], grace: ['Muddati o‘tdi', 'badge-error'], blocked: ['Bloklangan', 'badge-neutral'] } as const;
@@ -78,7 +78,7 @@ function TenantSheet({ t, onClose, reload }: { t: T; onClose: () => void; reload
   const [months, setMonths] = useState(1);
   const [amount, setAmount] = useState<number | ''>('');
   const [dev, setDev] = useState('');
-  const call = async (path: string, body: object, msg: string, method = 'POST') => { try { await e.api(path, { method, body }); e.toast(msg); reload(); } catch (x) { e.toast((x as Error).message, 'err'); } };
+  const call = async (path: string, body: object, msg: string, method = 'POST') => { try { await e.api(path, { method, body: method === 'DELETE' ? undefined : body }); e.toast(msg); reload(); } catch (x) { e.toast((x as Error).message, 'err'); } };
   const b = t.billing;
   const price = TARIFFS[t.tariff].price * months;
   return (
@@ -99,6 +99,7 @@ function TenantSheet({ t, onClose, reload }: { t: T; onClose: () => void; reload
         <button className="btn" onClick={async () => { const d = await ask('Yangi to‘lov sanasi (YYYY-MM-DD):', { input: new Date(t.paidUntil).toISOString().slice(0, 10), ok: 'O‘rnatish' }); if (d && !isNaN(Date.parse(d))) call(`/api/root/tenants/${t.id}`, { paidUntil: Date.parse(d + 'T23:59:00+05:00') }, 'Sana o‘zgardi', 'PATCH'); }}>Sanani qo‘lda</button>
       </div>
       <Field label="Tarif"><div className="grid grid-cols-3 gap-2">{(Object.keys(TARIFFS) as Tariff[]).map(k => <button key={k} className={cx('btn btn-sm', t.tariff === k && 'btn-primary')} onClick={() => call(`/api/root/tenants/${t.id}`, { tariff: k }, 'Tarif o‘zgardi', 'PATCH')}>{TARIFFS[k].label}</button>)}</div></Field>
+      {t.joinCode && <div className="text-sm">Do‘konlar uchun kod: <b className="tracking-widest">{t.joinCode}</b></div>}
       <div className="grid grid-cols-3 gap-2 text-center text-xs">
         <div className="rounded-xl bg-base-200 p-2"><div className="font-extrabold num text-base">{som(t.stats.debt)}</div><div className="opacity-55">do‘kon qarzi</div></div>
         <div className="rounded-xl bg-base-200 p-2"><div className="font-extrabold num text-base">{t.stats.events}</div><div className="opacity-55">yozuv</div></div>
@@ -112,11 +113,13 @@ function TenantSheet({ t, onClose, reload }: { t: T; onClose: () => void; reload
           <div className="dropdown dropdown-end">
             <button tabIndex={0} className="btn btn-ghost btn-xs">•••</button>
             <ul tabIndex={0} className="dropdown-content menu bg-base-100 rounded-box z-10 w-56 p-2 shadow-lg border border-base-300">
-              <li><button onClick={() => e.impersonate(u.id).catch(x => e.toast(x.message, 'err'))}><Eye size={15} />Ma’lumotlarni ko‘rish</button></li>
+              <li><button onClick={() => e.impersonate(u.id).catch(x => e.toast(x.message, 'err'))}><Eye size={15} />Akkauntga kirish (to‘liq huquq)</button></li>
               {u.role === 'admin' && <li><button onClick={async () => { setDev('So‘ralmoqda…'); try { const r = await e.rpc(u.id, 'device.status'); setDev(`Qurilma: v${r.version} · ${r.events} yozuv · yuborilmagan ${r.queued}${r.battery !== undefined ? ' · 🔋' + r.battery + '%' : ''}`); } catch (x) { setDev((x as Error).message); } }}><Smartphone size={15} />Qurilma holati</button></li>}
               <li><button onClick={async () => { const p = await ask('Yangi parol:', { input: 'kamida 6 belgi', ok: 'O‘rnatish' }); if (p) call('/api/users/' + u.id, { password: p }, 'Parol o‘rnatildi', 'PATCH'); }}><KeyRound size={15} />Yangi parol</button></li>
               <li><button onClick={async () => { const p = await ask('Yangi telefon raqam:', { input: '90 123 45 67', ok: 'O‘zgartirish' }); if (p) call('/api/users/' + u.id, { phone: p }, 'Raqam o‘zgardi', 'PATCH'); }}>📱 Telefon raqam</button></li>
-              <li><button onClick={() => call('/api/users/' + u.id, { active: !u.active }, u.active ? 'O‘chirildi' : 'Yoqildi', 'PATCH')}><Power size={15} />{u.active ? 'Akkauntni o‘chirish' : 'Yoqish'}</button></li>
+              <li><button onClick={() => call('/api/users/' + u.id, { active: !u.active }, u.active ? 'Bloklandi' : 'Yoqildi', 'PATCH')}><Power size={15} />{u.active ? 'Akkauntni bloklash' : 'Yoqish'}</button></li>
+              <li><button onClick={async () => { const r = await ask('Yangi rol: admin / worker / courier / market', { input: 'worker', ok: 'O‘zgartirish' }); if (r) call('/api/users/' + u.id, { role: r.trim() }, 'Rol o‘zgardi', 'PATCH'); }}>🔁 Rolni o‘zgartirish</button></li>
+              <li><button className="text-error" onClick={async () => { if (await ask(`${u.name} akkaunti butunlay o‘chirilsinmi?`, { danger: true, ok: 'O‘chirish' })) call('/api/root/users/' + u.id, {}, 'Akkaunt o‘chirildi', 'DELETE'); }}>🗑 Butunlay o‘chirish</button></li>
             </ul>
           </div>
         </div>
@@ -124,6 +127,7 @@ function TenantSheet({ t, onClose, reload }: { t: T; onClose: () => void; reload
       {dev && <div className="text-sm font-semibold text-info">{dev}</div>}
       <AddAdmin tid={t.id} onDone={reload} />
       {t.payments.length > 0 && <><div className="font-extrabold text-sm pt-1">To‘lovlar tarixi</div><div className="text-sm divide-y divide-base-300/60">{t.payments.slice().reverse().map((p, i) => <div key={i} className="flex justify-between py-1.5"><span>{dateFull(p.at)} · {p.months} oy</span><span className="num font-bold">{som(p.amount)}</span></div>)}</div></>}
+      <button className="btn btn-error btn-outline btn-sm w-full" onClick={async () => { const r = await ask(`“${t.name}” novvoyxonasi, barcha akkauntlari va serverdagi ma’lumotlari o‘chirilsinmi? Tasdiqlash uchun nomini yozing.`, { danger: true, input: t.name, ok: 'O‘chirish' }); if (r === t.name) { await call(`/api/root/tenants/${t.id}`, {}, 'Novvoyxona o‘chirildi', 'DELETE'); onClose(); } else if (r) e.toast('Nomi mos kelmadi', 'err'); }}>🗑 Novvoyxonani o‘chirish</button>
       <div className="text-[11px] opacity-50">Parollar bir tomonlama shifrlangan (scrypt) — eski parolni hech kim, hatto server ham ko‘ra olmaydi. Yangisini o‘rnating.</div>
     </Sheet>
   );

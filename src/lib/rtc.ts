@@ -117,3 +117,4 @@ function tone(freq: number, every: number, loud = false) {
 }
 
 export const calls = new Calls();
+engine.fastPoll = () => !!calls.state && calls.state.phase !== 'ended';

@@ -1,6 +1,10 @@
 // Telefon (Capacitor) imkoniyatlari: GPS, Telegram uslubidagi yangilanish, orqaga tugmasi
 import { IS_NATIVE } from './discover.ts';
 import type { AppRelease } from '../../shared/types.ts';
+import { registerPlugin } from '@capacitor/core';
+let bg: any = null;
+const BG = () => (bg ??= registerPlugin<any>('BackgroundGeolocation'));
+export const openLocationSettings = () => (IS_NATIVE ? BG().openSettings() : Promise.resolve());
 
 export function cmpVer(a: string, b: string) {
   const x = a.split('.').map(Number), y = b.split('.').map(Number);
@@ -39,16 +43,13 @@ export function watchGps(cb: (p: { lat: number; lng: number; acc?: number; speed
   let stop = () => {};
   const msg = (code?: number | string) => code === 1 || code === 'OS-PLUG-GLOC-0003' ? 'Joylashuvga ruxsat berilmadi. Sozlamalardan ruxsat bering.' : code === 2 ? 'GPS o‘chiq. Telefonda joylashuvni yoqing.' : 'GPS signal yo‘q';
   if (IS_NATIVE) {
+    // Fon rejimida ham ishlaydi (doimiy bildirishnoma bilan) — ilova yopiq bo'lsa ham joylashuv yuboriladi
     let id: string | null = null; let dead = false;
-    import('@capacitor/geolocation').then(async ({ Geolocation }) => {
-      try { const p = await Geolocation.requestPermissions(); if (p.location === 'denied') return onErr(msg(1)); } catch { /* */ }
-      id = await Geolocation.watchPosition({ enableHighAccuracy: true, timeout: 20_000, maximumAge: 5000 }, (pos, err) => {
-        if (err) return onErr(msg((err as any).code));
-        if (pos) cb({ lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy, speed: pos.coords.speed ?? undefined, ts: pos.timestamp });
-      });
-      if (dead && id) Geolocation.clearWatch({ id });
-    }).catch(() => onErr('Qurilmada GPS yo‘q'));
-    stop = () => { dead = true; if (id) import('@capacitor/geolocation').then(({ Geolocation }) => Geolocation.clearWatch({ id: id! })); };
+    BG().addWatcher({ backgroundTitle: 'NOVOY dastavka', backgroundMessage: 'Joylashuvingiz novvoyxonaga yuborilmoqda', requestPermissions: true, stale: false, distanceFilter: 25 }, (loc: any, err: any) => {
+      if (err) return onErr(err.code === 'NOT_AUTHORIZED' ? msg(1) : msg(2));
+      if (loc) cb({ lat: loc.latitude, lng: loc.longitude, acc: loc.accuracy, speed: loc.speed ?? undefined, ts: loc.time ?? Date.now() });
+    }).then((w: string) => { id = w; if (dead) BG().removeWatcher({ id: w }); }).catch(() => onErr('Qurilmada GPS yo‘q'));
+    stop = () => { dead = true; if (id) BG().removeWatcher({ id }); };
   } else if ('geolocation' in navigator) {
     const id = navigator.geolocation.watchPosition(
       pos => cb({ lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy, speed: pos.coords.speed ?? undefined, ts: pos.timestamp }),
