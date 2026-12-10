@@ -196,7 +196,11 @@ class Engine {
       const err = authorize({ id: me.id, role: me.role, shopId: me.shopId }, e, this.state);
       if (err) throw new BizError(err);
       if (this.session?.impersonated) throw new BizError('Ko‘rish rejimida yozib bo‘lmaydi');
-      validate(this.state, e);
+      if (me.role === 'market' && e.type === 'order.create') {
+        // Do'kon sex qoldig'ini ko'rmaydi — server yuborgan "bo'sh" miqdor bilan tekshiriladi, yakuniy tekshiruv serverda
+        if (!e.items.length || e.items.some(i => !(i.qty > 0))) throw new BizError('Non sonini kiriting');
+        if (!e.forDate) for (const i of e.items) { const av = this.avail[i.breadId]; if (av !== undefined && av < i.qty) throw new BizError(`${this.state.breads[i.breadId]?.name ?? 'Non'}: faqat ${av} ta qoldi`); }
+      } else validate(this.state, e);
     } catch (x) { this.toast((x as Error).message, 'err'); return null; }
     this.pending.push(e);
     this.refreshView(); this.saveSoon(); this.changed();

@@ -97,13 +97,18 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
     if (p === '/api/releases/latest') return json(res, 200, db.releases.at(-1) ?? null);
     if (p === '/api/login' && M === 'POST') {
       const b = await body(req);
-      const key = String(req.socket.remoteAddress) + '|' + String(b.phone);
+      // Tunnel orqali kelganda haqiqiy IP Cloudflare sarlavhasida bo'ladi
+      const loop = /^(::1|127\.|::ffff:127\.)/.test(String(req.socket.remoteAddress));
+      const ip = (loop && (req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim())) || req.socket.remoteAddress;
+      const key = String(ip) + '|' + String(b.phone).trim().toLowerCase();
+      if (loginTries.size > 5000) for (const [k, v] of loginTries) if (v.until < Date.now()) loginTries.delete(k);
       const lt = loginTries.get(key);
       if (lt && lt.until > Date.now()) throw new HttpError(429, `Ko‘p urinish. ${Math.ceil((lt.until - Date.now()) / 1000)} soniyadan so‘ng qayta urinib ko‘ring.`);
       const u = findByLogin(b.phone);
       if (!u || !checkPass(String(b.password ?? ''), u.pass)) {
         const n = (lt?.n ?? 0) + 1; loginTries.set(key, { n, until: n >= 5 ? Date.now() + 60_000 * Math.min(n - 4, 10) : 0 });
-        throw new HttpError(401, 'Telefon raqam yoki parol noto‘g‘ri');
+        const left = 5 - n;
+        throw new HttpError(401, (u ? 'Parol noto‘g‘ri' : 'Bunday telefon raqam yoki login topilmadi') + (left > 0 ? ` (yana ${left} ta urinish)` : ''));
       }
       loginTries.delete(key);
       const err = accessError(u); if (err) throw new HttpError(403, err);

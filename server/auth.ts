@@ -67,8 +67,11 @@ export function ensureRoot() {
     if (process.env.MEGAROOT_PASSWORD) {
       const r = db.users.find(u => u.role === 'root')!;
       if (process.env.MEGAROOT_LOGIN) r.login = process.env.MEGAROOT_LOGIN.toLowerCase();
-      r.pass = hashPass(process.env.MEGAROOT_PASSWORD); saveMain();
+      r.pass = hashPass(process.env.MEGAROOT_PASSWORD); saveMain(true);
+      console.log(`\n  ★ Mega root paroli yangilandi →  login: ${r.login}`);
     }
+    const r = db.users.find(u => u.role === 'root')!;
+    console.log(`\n  Mega root login: ${r.login ?? r.phone}   (parolni unutdingizmi? → npm run root)`);
     return;
   }
   const login = (process.env.MEGAROOT_LOGIN ?? 'root').toLowerCase();

@@ -12,14 +12,14 @@ export default function MapView({ markers, height = 320, onPick, picked, fit = t
 
   useEffect(() => {
     if (!el.current) return;
-    const m = L.map(el.current, { zoomControl: false, attributionControl: true }).setView([41.3111, 69.2797], 12);
+    const m = L.map(el.current, { zoomControl: false, attributionControl: true, fadeAnimation: false, zoomAnimation: false, markerZoomAnimation: false }).setView([41.3111, 69.2797], 12);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
     L.control.zoom({ position: 'bottomright' }).addTo(m);
     layer.current = L.layerGroup().addTo(m);
     m.on('click', ev => pickRef.current?.(ev.latlng.lat, ev.latlng.lng));
     map.current = m;
-    setTimeout(() => m.invalidateSize(), 200);
-    return () => { m.remove(); map.current = null; };
+    const t = setTimeout(() => { if (map.current) m.invalidateSize(); }, 200);
+    return () => { clearTimeout(t); map.current = null; m.stop(); m.off(); m.remove(); };
   }, []);
 
   useEffect(() => {
@@ -33,8 +33,8 @@ export default function MapView({ markers, height = 320, onPick, picked, fit = t
     }
     if (fit && all.length && !fitted.current) {
       fitted.current = true;
-      if (all.length === 1) m.setView([all[0].lat, all[0].lng], 15);
-      else m.fitBounds(L.latLngBounds(all.map(k => [k.lat, k.lng] as [number, number])), { padding: [40, 40], maxZoom: 15 });
+      if (all.length === 1) m.setView([all[0].lat, all[0].lng], 15, { animate: false });
+      else m.fitBounds(L.latLngBounds(all.map(k => [k.lat, k.lng] as [number, number])), { padding: [40, 40], maxZoom: 15, animate: false });
     }
   }, [markers, picked]);
 
