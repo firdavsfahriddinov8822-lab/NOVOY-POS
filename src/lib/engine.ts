@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import type { BizEvent, BizState, ChatMsg, EventBody, PublicUser, BillingInfo, AppRelease } from '../../shared/types.ts';
 import { reduce, apply, validate, authorize, cloneState, emptyState, BizError } from '../../shared/reducer.ts';
 import { idbGet, idbSet } from './idb.ts';
-import { discover, IS_NATIVE, type DiscoverInfo } from './discover.ts';
+import { discover, markBad, IS_NATIVE, type DiscoverInfo } from './discover.ts';
 import { uid } from './format.ts';
 
 export const APP_VERSION: string = __APP_VERSION__;
@@ -275,7 +275,7 @@ class Engine {
   private reconnectT: ReturnType<typeof setTimeout> | null = null;
   reconnectSoon(ms = 1000) {
     if (this.reconnectT) clearTimeout(this.reconnectT);
-    this.reconnectT = setTimeout(() => { if (this.fails >= 2) { this.fails = 0; this.findServer(); } else this.connect(); }, ms);
+    this.reconnectT = setTimeout(() => { if (this.fails >= 2) { this.fails = 0; if (this.base && this.via !== 'origin') markBad(this.base); this.findServer(); } else this.connect(); }, ms);
   }
   connect() {
     if (!this.session || this.blocked) return;

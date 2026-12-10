@@ -11,8 +11,7 @@ Write-Host "`n=== NOVOY → Vercel sozlash ($project) ===`n" -ForegroundColor Cy
 Write-Host "1) Vercel akkauntiga kirish (brauzer ochiladi; akkaunt yo'q bo'lsa — bepul ro'yxatdan o'ting)" -ForegroundColor Yellow
 npx --yes vercel@latest login
 
-Set-Location (Join-Path $root "vercel")
-Write-Host "`n2) Loyiha yaratilmoqda: $project" -ForegroundColor Yellow
+Write-Host "`n2) Vercel loyihasiga ulanish: $project" -ForegroundColor Yellow
 npx --yes vercel@latest link --yes --project $project
 
 $secret = -join ((48..57) + (97..122) | Get-Random -Count 40 | ForEach-Object { [char]$_ })
@@ -28,7 +27,6 @@ Read-Host "   Tayyor bo'lgach Enter bosing"
 Write-Host "`n5) Joylanmoqda (deploy)..." -ForegroundColor Yellow
 $out = npx --yes vercel@latest deploy --prod --yes 2>&1
 $out | Write-Host
-Set-Location $root
 
 $url = $cfg.registryUrl
 try {

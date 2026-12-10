@@ -37,6 +37,11 @@ function firstOk(ps: Promise<string>[]): Promise<string> {
   });
 }
 
+// Ishlamagan manzillar (5 daqiqa chetga qo'yiladi)
+const bad = new Map<string, number>();
+export const markBad = (u: string) => bad.set(u, Date.now() + 5 * 60_000);
+const isBad = (u: string) => (bad.get(u) ?? 0) > Date.now();
+
 export interface DiscoverInfo { base: string; via: 'origin' | 'manual' | 'lan' | 'tunnel' | 'cache' }
 export interface RegistryInfo { url: string | null; lan: string[]; online: boolean; updatedAt: number | null }
 
@@ -48,24 +53,26 @@ export async function readRegistry(): Promise<RegistryInfo> {
 
 export async function discover(): Promise<DiscoverInfo> {
   // 1) brauzerda serverning o'zidan ochilgan
+  // Brauzerda: sahifa serverning o'zidan ochilganmi? Yo'q bo'lsa (masalan, Vercel'dan) — shu sayt registr vazifasini bajaradi
   if (!IS_NATIVE && /^https?:$/.test(location.protocol) && !import.meta.env.DEV) {
-    return { base: location.origin, via: 'origin' };
+    try { await probe(location.origin, 2500); return { base: location.origin, via: 'origin' }; } catch { /* Vercel */ }
+    if (!localStorage.getItem(K_REG)) localStorage.setItem(K_REG, location.origin);
   }
   if (import.meta.env.DEV && !IS_NATIVE) return { base: import.meta.env.VITE_SERVER || 'http://localhost:8787', via: 'origin' };
   // 2) qo'lda berilgan (yashirin sozlama)
   const manual = manualServer();
-  if (manual) { try { await probe(manual, 4000); return remember({ base: manual, via: 'manual' }); } catch { /* davom */ } }
+  if (manual && !isBad(manual)) { try { await probe(manual, 4000); return remember({ base: manual, via: 'manual' }); } catch { /* davom */ } }
   // 3) Vercel → tunnel + LAN (bir vaqtda, birinchi javob bergan yutadi; Wi‑Fi tezroq)
   try {
     const reg = await readRegistry();
-    const lan = reg.lan.map(u => probe(u, 1800).then(b => b));
-    const tun = reg.url ? probe(reg.url, 7000) : Promise.reject(new Error('no url'));
+    const lan = reg.lan.filter(u => !isBad(u)).map(u => probe(u, 1800));
+    const tun = reg.url && !isBad(reg.url) ? probe(reg.url, 7000) : Promise.reject(new Error('no url'));
     try { const b = await firstOk(lan); return remember({ base: b, via: 'lan' }); } catch { /* tunnel */ }
     const b = await tun; return remember({ base: b, via: 'tunnel' });
   } catch { /* kesh */ }
   // 4) oxirgi ishlagan
   const last = lastServer();
-  if (last) { try { await probe(last, 5000); return { base: last, via: 'cache' }; } catch { /* */ } }
+  if (last && !isBad(last)) { try { await probe(last, 5000); return { base: last, via: 'cache' }; } catch { /* */ } }
   throw new Error('Server topilmadi');
 }
 function remember(d: DiscoverInfo) { localStorage.setItem(K_LAST, d.base); return d; }
