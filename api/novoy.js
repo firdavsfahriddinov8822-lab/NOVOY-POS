@@ -4,8 +4,16 @@
 import { scryptSync, randomBytes, timingSafeEqual, createHash } from "node:crypto";
 
 // cloud/redis.ts
-var URL_ = () => process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || "";
-var TOKEN = () => process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || "";
+var pick = (...suffixes) => {
+  for (const sfx of suffixes) {
+    if (process.env[sfx]) return process.env[sfx];
+    const k = Object.keys(process.env).find((x) => x.endsWith("_" + sfx) && !x.includes("READ_ONLY"));
+    if (k && process.env[k]) return process.env[k];
+  }
+  return "";
+};
+var URL_ = () => pick("KV_REST_API_URL", "UPSTASH_REDIS_REST_URL");
+var TOKEN = () => pick("KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_TOKEN");
 var redisReady = () => !!(URL_() && TOKEN());
 async function pipe(cmds) {
   if (!cmds.length) return [];
@@ -1281,6 +1289,24 @@ async function handle(req) {
     const m = await loadMain();
     let x;
     if (p === "/api/releases/latest") return json(200, m.releases.at(-1) ?? null);
+    if (p === "/api/setup" && M === "GET") return json(200, { needsSetup: !m.users.some((y) => y.role === "root") });
+    if (p === "/api/setup" && M === "POST") {
+      const b = await req.json().catch(() => ({}));
+      const login = String(b.login ?? "").trim().toLowerCase(), phone = normPhone(b.phone ?? ""), pw = String(b.password ?? "");
+      if (!/^[a-z0-9_.-]{3,30}$/.test(login)) throw bad2("Login: kamida 3 ta lotin harf yoki raqam");
+      if (phone && !validPhone(phone)) throw bad2("Telefon raqamni to\u2018liq kiriting");
+      if (pw.length < 8) throw bad2("Parol kamida 8 belgi");
+      let root;
+      const mm = await saveMain((x2) => {
+        if (x2.users.some((y) => y.role === "root")) throw new HttpError(409, "Mega root allaqachon yaratilgan");
+        root = { id: "u_root", phone, login, name: "Mega root", role: "root", tenantId: null, pass: hashPass(pw), active: true, createdAt: Date.now() };
+        x2.users.push(root);
+        x2.usersVer++;
+      });
+      const ses = await newSession(root.id, void 0, null, "root");
+      await audit(root.id, "setup", "Mega root yaratildi");
+      return json(200, loginPayload(mm, root, ses.token));
+    }
     if (x = p.match(/^\/api\/app\/([\w.-]+)$/)) {
       const meta = await cmd("HGET", "files", x[1]);
       if (!meta) throw new HttpError(404, "Fayl topilmadi");

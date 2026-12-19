@@ -1,6 +1,15 @@
 // Upstash Redis REST mijozi (Vercel Marketplace → Upstash Redis). Bir so'rovda bir nechta buyruq (pipeline).
-const URL_ = () => process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
-const TOKEN = () => process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+// Vercel o'zgaruvchilarga prefiks qo'shishi mumkin (masalan NOVOY_DB_KV_REST_API_URL) — har qandayini topamiz
+const pick = (...suffixes: string[]) => {
+  for (const sfx of suffixes) {
+    if (process.env[sfx]) return process.env[sfx]!;
+    const k = Object.keys(process.env).find(x => x.endsWith('_' + sfx) && !x.includes('READ_ONLY'));
+    if (k && process.env[k]) return process.env[k]!;
+  }
+  return '';
+};
+const URL_ = () => pick('KV_REST_API_URL', 'UPSTASH_REDIS_REST_URL');
+const TOKEN = () => pick('KV_REST_API_TOKEN', 'UPSTASH_REDIS_REST_TOKEN');
 
 export const redisReady = () => !!(URL_() && TOKEN());
 
