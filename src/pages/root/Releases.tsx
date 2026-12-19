@@ -38,7 +38,7 @@ export default function Releases() {
         </ol>
         <label className="btn btn-outline w-full mb-3"><Upload size={17} />{up || 'Noutbukdan fayl yuklash (bundle-x.y.z.zip yoki .apk)'}<input type="file" hidden accept=".zip,.apk" onChange={x => upload(x.target.files?.[0])} disabled={!!up} /></label>
         <div className="text-xs opacity-60 mb-3">Serverdagi fayllar: {d?.bundles.map(b => `${b.file} (${Math.round(b.size / 1024)} KB)`).join(', ') || 'yo‘q'}</div>
-        <div className="grid sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Versiya"><input className="input num" value={v} onChange={x => setV(x.target.value)} placeholder="3.0.1" /></Field>
           <Field label="Tashqi APK havolasi (ixtiyoriy)" hint="Faqat native qism o‘zgarganda kerak"><input className="input" value={apk} onChange={x => setApk(x.target.value)} /></Field>
         </div>

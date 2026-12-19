@@ -38,7 +38,7 @@ export function Stat({ label, value, unit, icon, tone, hint, onClick }: { label:
     <div onClick={onClick} className={cx('panel p-4 flex flex-col gap-1 min-w-0', onClick && 'tap cursor-pointer')}>
       <div className="flex items-center justify-between gap-2 text-[12.5px] font-semibold opacity-60"><span className="truncate">{label}</span>{icon && <span className="opacity-80 shrink-0">{icon}</span>}</div>
       <div className={cx('num font-extrabold tracking-tight leading-none mt-1 truncate', size, t)}>{value}{unit && <span className="text-[12px] font-bold opacity-50 ml-1">{unit}</span>}</div>
-      {hint && <div className="text-[11.5px] opacity-55 truncate">{hint}</div>}
+      {hint && <div className="text-xs opacity-55 truncate">{hint}</div>}
     </div>
   );
 }
@@ -79,7 +79,7 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
     <label className="block">
       <div className="text-[12.5px] font-bold opacity-70 mb-1.5">{label}</div>
       {children}
-      {hint && <div className="text-[11.5px] opacity-55 mt-1">{hint}</div>}
+      {hint && <div className="text-xs opacity-55 mt-1">{hint}</div>}
     </label>
   );
 }
@@ -109,27 +109,30 @@ export function Stepper({ value, onChange, max, big }: { value: number; onChange
   const set = (v: number) => onChange(Math.max(0, max !== undefined ? Math.min(v, max) : v));
   return (
     <div className="join items-center">
-      <button type="button" className={cx('btn join-item btn-square', big ? 'btn-md' : 'btn-sm')} onClick={() => set(value - (value > 50 ? 10 : 1))} aria-label="Kamaytirish"><Minus size={16} /></button>
-      <input inputMode="numeric" className={cx('input join-item text-center num font-extrabold px-1', big ? 'w-20 input-md' : 'w-16 input-sm')} value={value || ''} placeholder="0"
+      <button type="button" className={cx('btn join-item btn-square', big ? 'size-14' : 'size-12')} onClick={() => set(value - (value > 50 ? 10 : 1))} aria-label="Kamaytirish"><Minus size={16} /></button>
+      <input inputMode="numeric" className={cx('input join-item text-center num font-extrabold px-1', big ? 'w-20! h-14' : 'w-14! h-12')} value={value || ''} placeholder="0"
         onChange={e => set(Number(e.target.value.replace(/\D/g, '')) || 0)} />
-      <button type="button" className={cx('btn join-item btn-square', big ? 'btn-md' : 'btn-sm')} onClick={() => set(value + (value >= 50 ? 10 : 1))} aria-label="Ko‘paytirish"><Plus size={16} /></button>
+      <button type="button" className={cx('btn join-item btn-square', big ? 'size-14' : 'size-12')} onClick={() => set(value + (value >= 50 ? 10 : 1))} aria-label="Ko‘paytirish"><Plus size={16} /></button>
     </div>
   );
 }
 
 /** Non turlari ro'yxati + soni (yuklash, buyurtma, qaytarish uchun) */
-export function BreadQty({ breads, value, onChange, limit, note }: { breads: Bread[]; value: Record<string, number>; onChange: (v: Record<string, number>) => void; limit?: (id: string) => number | undefined; note?: (b: Bread) => ReactNode }) {
+export function BreadQty({ breads, value, onChange, limit, note, chips }: { chips?: boolean; breads: Bread[]; value: Record<string, number>; onChange: (v: Record<string, number>) => void; limit?: (id: string) => number | undefined; note?: (b: Bread) => ReactNode }) {
   if (!breads.length) return <Empty title="Non turlari yo‘q" text="Admin “Ombor → Non turlari” bo‘limida qo‘shadi" />;
   return (
     <div className="divide-y divide-base-300/70">
       {breads.map(b => (
-        <div key={b.id} className="flex items-center gap-3 py-2.5">
+        <div key={b.id} className="py-2.5">
+        <div className="flex items-center gap-3">
           <span className="size-9 rounded-xl grid place-items-center text-white font-extrabold text-sm shrink-0" style={{ background: b.color }}>{b.name[0]}</span>
           <div className="min-w-0 grow">
             <div className="font-bold truncate">{b.name}</div>
             <div className="text-xs opacity-60 num">{note ? note(b) : som(b.price) + ' so‘m'}</div>
           </div>
           <Stepper value={value[b.id] ?? 0} max={limit?.(b.id)} onChange={v => onChange({ ...value, [b.id]: v })} />
+        </div>
+        {chips && <div className="flex gap-2 justify-end mt-1.5">{[10, 50, 100].map(k => <button key={k} type="button" className="btn h-11 px-4 num" onClick={() => onChange({ ...value, [b.id]: (value[b.id] ?? 0) + k })}>+{k}</button>)}</div>}
         </div>
       ))}
     </div>
@@ -172,7 +175,7 @@ export function Bars({ data, height = 140, fmt = som }: { data: { label: string;
           </div>
         ))}
       </div>
-      <div className="flex gap-1.5 mt-1.5">{data.map((d, i) => <div key={i} className={cx('flex-1 text-center text-[10px] num truncate', hover === i ? 'font-bold' : 'opacity-50')}>{d.label}</div>)}</div>
+      <div className="flex gap-1.5 mt-1.5">{data.map((d, i) => <div key={i} className={cx('flex-1 text-center text-xs num truncate', hover === i ? 'font-bold' : 'opacity-50')}>{d.label}</div>)}</div>
       <div className="h-5 text-xs num mt-1 text-center opacity-80">{hover !== null && <><b>{data[hover].label}:</b> {fmt(data[hover].a)}{data[hover].b !== undefined && <> · <span className="text-error">{fmt(data[hover].b!)}</span></>}</>}</div>
     </div>
   );

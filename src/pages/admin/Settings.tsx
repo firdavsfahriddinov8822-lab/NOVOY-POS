@@ -1,11 +1,31 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { useEngine } from '../../lib/engine.ts';
-import { Page, Card, Field, NumInput, PhoneInput } from '../../ui/kit.tsx';
+import { Page, Card, Field, NumInput, PhoneInput, ask, cx } from '../../ui/kit.tsx';
 import { encrypt, decrypt } from '../../lib/backup.ts';
-import { downloadFile } from '../../lib/native.ts';
+import { downloadFile, cmpVer } from '../../lib/native.ts';
 import { ago, dateFull, todayKey } from '../../lib/format.ts';
-import { Save, CloudUpload, Download, Upload, ShieldCheck, Store, Copy } from 'lucide-react';
+import { Save, CloudUpload, Download, Upload, ShieldCheck, Store, Copy, Handshake } from 'lucide-react';
 import type { Settings as S } from '../../../shared/types.ts';
+
+/** Non berishni ikki tomon tasdiqlaydigan tartib. Hamma telefon yangilangach yoqiladi. */
+export function FlowCard({ hideOn }: { hideOn?: boolean }) {
+  const e = useEngine(); const on = !!e.state.settings.flow;
+  if (on && hideOn) return null;
+  const staff = e.users.filter(u => u.active && (u.role === 'worker' || u.role === 'courier'));
+  const old = staff.filter(u => !u.app || cmpVer(u.app, '3.2.0') < 0);
+  const flip = async () => {
+    if (!on && old.length && !(await ask(`${old.map(u => u.name).join(', ')}: ilovasi hali yangilanmagan. Ular non berishni yoza olmay qoladi. Baribir yoqaymi?`, { ok: 'Baribir yoq' }))) return;
+    if (on && !(await ask('O‘chirsangiz, non berish yana bir tomonlama yoziladi. O‘chiraymi?', { ok: 'O‘chir', danger: true }))) return;
+    if (e.emit({ type: 'settings.set', settings: { flow: !on } })) e.toast(on ? 'O‘chirildi' : 'Yoqildi ✓');
+  };
+  return (
+    <Card title={<span className="flex items-center gap-2"><Handshake size={17} className="text-primary" />Non berishni ikki tomon tasdiqlaydi</span>}>
+      <p className="text-sm opacity-75">Ishchi “200 ta berdim” deydi, dastavchik “Ha, oldim” deb tasdiqlaydi. Son to‘g‘ri kelmasa, farq sizga ko‘rinadi.</p>
+      {!on && staff.length > 0 && <p className="text-sm mt-2 font-semibold">{old.length ? `Avval ilovani yangilasin: ${old.map(u => u.name).join(', ')}` : 'Hamma xodim ilovasi yangi ✓'}</p>}
+      <button className={cx('btn h-12 w-full mt-3', !on && 'btn-primary')} onClick={flip}>{on ? 'Yoqilgan. O‘chirish' : 'Yoqish'}</button>
+    </Card>
+  );
+}
 
 const MapView = lazy(() => import('../../ui/MapView.tsx'));
 
@@ -18,7 +38,7 @@ export default function Settings() {
   const save = () => {
     const changed: Partial<S> = {};
     const next = { ...f, phone: phone.length === 9 ? '998' + phone : f.phone };
-    for (const k of Object.keys(next) as (keyof S)[]) if (next[k] !== s[k]) (changed as any)[k] = next[k];
+    for (const k of Object.keys(next) as (keyof S)[]) if (k !== 'flow' && next[k] !== s[k]) (changed as any)[k] = next[k];
     if (!Object.keys(changed).length) return e.toast('O‘zgarish yo‘q', 'info');
     if (e.emit({ type: 'settings.set', settings: changed })) e.toast('Sozlamalar saqlandi');
   };
@@ -43,7 +63,7 @@ export default function Settings() {
   return (
     <Page title="Sozlamalar" actions={<button className="btn btn-primary btn-sm lg:btn-md" onClick={save}><Save size={17} />Saqlash</button>}>
       <Card title="Novvoyxona">
-        <div className="grid sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Nomi (chekda)"><input className="input" value={f.name} onChange={x => setF({ ...f, name: x.target.value })} /></Field>
           <Field label="Telefon"><PhoneInput value={phone} onChange={setPhone} /></Field>
           <Field label="Manzil"><input className="input" value={f.address} onChange={x => setF({ ...f, address: x.target.value })} /></Field>
@@ -59,8 +79,9 @@ export default function Settings() {
           <button className="btn btn-primary" disabled={code === code0 || code.length < 4} onClick={saveCode}>Saqlash</button>
         </div>
       </Card>
+      <FlowCard />
       <Card title="Dastavka va ombor">
-        <div className="grid sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Mashina"><input className="input" value={f.vehicle} onChange={x => setF({ ...f, vehicle: x.target.value })} placeholder="Damas" /></Field>
           <Field label="Sig‘imi (dona non)"><NumInput value={f.capacity} onChange={v => setF({ ...f, capacity: Number(v) || 0 })} unit="dona" /></Field>
         </div>
@@ -69,7 +90,7 @@ export default function Settings() {
       <Card title={<span className="flex items-center gap-2"><ShieldCheck size={17} className="text-success" />Shifrlangan zaxira</span>}>
         <p className="text-sm opacity-70 mb-3">To‘liq tarix telefoningizda. Zaxira parol bilan shifrlanadi — server ham, NOVOY ham ochib o‘qiy olmaydi. Parolni unutmang!</p>
         <Field label="Zaxira paroli" hint={last ? `Oxirgi zaxira: ${ago(last)} (${dateFull(last)})` : 'Hali zaxira qilinmagan'}><input type="password" className="input" value={pass} onChange={x => setPass(x.target.value)} placeholder="kamida 8 belgi" /></Field>
-        <div className="grid sm:grid-cols-2 gap-2 mt-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
           <button className="btn btn-primary" disabled={busy} onClick={upload}><CloudUpload size={17} />Serverga zaxira</button>
           <button className="btn" onClick={file}><Download size={17} />Faylga saqlash</button>
           <button className="btn" onClick={restoreServer}><Download size={17} />Serverdan tiklash</button>

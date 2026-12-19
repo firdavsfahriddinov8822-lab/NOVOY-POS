@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useEngine } from '../../lib/engine.ts';
 import { Page, Card, Stat, Seg, Bars, Empty } from '../../ui/kit.tsx';
-import { periodReport } from '../../lib/sel.ts';
+import { periodReport, profitOf } from '../../lib/sel.ts';
 import { som, todayKey, shiftDay, dayLabel } from '../../lib/format.ts';
 import { downloadFile } from '../../lib/native.ts';
 import { PAY_LABEL, type PayMethod } from '../../../shared/types.ts';
@@ -16,7 +16,7 @@ export default function Reports() {
   const range: [string, string] = p === 'today' ? [todayKey(), todayKey()] : p === 'yesterday' ? [shiftDay(todayKey(), -1), shiftDay(todayKey(), -1)] : p === 'week' ? [shiftDay(todayKey(), -6), todayKey()] : p === 'month' ? [shiftDay(todayKey(), -29), todayKey()] : [from, to];
   const r = useMemo(() => periodReport(e.history(), s, range[0], range[1]), [e.ver, range[0], range[1]]);
   const days: string[] = []; for (let d = range[0]; d <= range[1] && days.length < 62; d = shiftDay(d, 1)) days.push(d);
-  const profit = r.sales - r.cogs - r.expenses;
+  const profit = profitOf(r);
 
   const csv = () => {
     const rows: (string | number)[][] = [[`${s.settings.name} — hisobot ${range[0]} — ${range[1]}`], [], ['Ko‘rsatkich', 'Qiymat'],
@@ -47,7 +47,7 @@ export default function Reports() {
           <Stat label="Qarzga ketdi" value={som(r.toDebt)} unit="so‘m" tone="warn" />
         </div>
         {days.length > 1 && <Card title="Kunlar bo‘yicha"><Bars data={days.slice(-31).map(d => ({ label: dayLabel(d).split(' ')[0], a: r.byDay[d]?.sales ?? 0, b: r.byDay[d]?.expenses ?? 0 }))} /></Card>}
-        <div className="grid lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <Table title="Non turlari" head={['Non', 'Pishdi', 'Sotildi', 'Summa']} rows={Object.entries(r.byBread).sort((a, b) => b[1].sum - a[1].sum).map(([k, v]) => [s.breads[k]?.name ?? '?', som(v.baked), som(v.qty), som(v.sum)])} />
           <Table title="Dastavchiklar" head={['Dastavchik', 'Berildi', 'Yetkazdi', 'Qaytdi', 'Yig‘di']} rows={Object.entries(r.byCourier).map(([k, v]) => [e.nameOf(k), som(v.given), som(v.delivered), som(v.returned), som(v.collected)])} />
           <Table title="Do‘konlar" head={['Do‘kon', 'Non', 'Summa', 'To‘ladi', 'Qarz']} rows={Object.entries(r.byShop).sort((a, b) => b[1].sum - a[1].sum).map(([k, v]) => [s.shops[k]?.name ?? '?', som(v.qty), som(v.sum), som(v.paid), som(s.shopDebt[k] ?? 0)])} />

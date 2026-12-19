@@ -33,6 +33,8 @@ export interface MatLine { materialId: string; qty: number }
 export interface Settings {
   name: string; phone: string; address: string; lat?: number; lng?: number;
   allowNegative: boolean; vehicle: string; capacity: number; receiptFooter: string;
+  /** non berishni ikki tomon tasdiqlaydi (hamma telefon yangilangach egasi yoqadi) */
+  flow?: boolean;
 }
 
 export type EventBody =
@@ -45,10 +47,14 @@ export type EventBody =
   | { type: 'stock.out'; breadId?: string; materialId?: string; qty: number; reason: string }
   | { type: 'courier.load'; courierId: string; items: QtyLine[] }
   | { type: 'courier.unload'; courierId: string; items: QtyLine[] }
+  | { type: 'shop.locate'; shopId: string; lat: number; lng: number }
+  | { type: 'move.offer'; moveId: string; dir: 'load' | 'unload'; courierId: string; items: QtyLine[] }
+  | { type: 'move.answer'; moveId: string; items: QtyLine[]; dup?: boolean }
+  | { type: 'move.ack'; moveId: string; ok: boolean }
   | { type: 'order.create'; orderId: string; shopId: string; items: QtyLine[]; note?: string; forDate?: string }
   | { type: 'order.assign'; orderId: string; courierId: string }
   | { type: 'order.cancel'; orderId: string; reason?: string }
-  | { type: 'delivery.complete'; shopId: string; orderId?: string; items: Line[]; returned?: Line[]; paid: number; method: PayMethod; note?: string }
+  | { type: 'delivery.complete'; shopId: string; orderId?: string; items: Line[]; returned?: Line[]; paid: number; method: PayMethod; note?: string; nogps?: boolean; /** 2 — non faqat mashinadan olinadi */ v?: number; /** qayerda yozildi */ at?: { lat: number; lng: number; acc?: number }; how?: 'auto' | 'manual' }
   | { type: 'sale.create'; items: Line[]; paid: number; method: PayMethod; customer?: string; discount?: number }
   | { type: 'cash.move'; dir: 'in' | 'out'; amount: number; category: string; method: PayMethod; note?: string }
   | { type: 'debt.pay'; target: 'shop' | 'customer' | 'supplier'; key: string; amount: number; method: PayMethod; note?: string }
@@ -57,7 +63,7 @@ export type EventBody =
   | { type: 'shift.close'; expected: number; counted: number; note?: string }
   | { type: 'reverse'; eventId: string; reason: string };
 
-export type BizEvent = EventBody & { id: string; ts: number; by: string; seq?: number };
+export type BizEvent = EventBody & { id: string; ts: number; by: string; seq?: number; /** faqat server qo'yadi: yozuv hisobga to'g'ri kelmagan yoki kechikkan */ late?: string };
 export type EventType = EventBody['type'];
 
 // ---------- Hisoblangan holat ----------
@@ -72,6 +78,12 @@ export interface Order {
 }
 
 export interface LedgerRow { id: string; ts: number; label: string; debit: number; credit: number; by: string }
+
+/** Sex ↔ mashina non berish. wait — oluvchi tasdig'i kutilmoqda, done — o'tdi, dup — takror yozilgan */
+export interface Move {
+  id: string; ev: string; dir: 'load' | 'unload'; courierId: string; items: QtyLine[]; by: string; at: number;
+  status: 'wait' | 'done' | 'dup'; got?: QtyLine[]; gotBy?: string; /** oluvchi o'zi yozgan bo'lsa beruvchining javobi */ self?: boolean; ok?: boolean;
+}
 
 export interface DayStat {
   sales: number; collected: number; toDebt: number; expenses: number; income: number;
@@ -97,6 +109,9 @@ export interface BizState {
   daily: Record<string, DayStat>;
   shopLedger: Record<string, LedgerRow[]>;
   reversed: Record<string, string>; // eventId -> reason
+  /** eski narxlar: [narx, qachongacha amal qilgan] · kalit: breadId yoki shopId|breadId */
+  moves: Record<string, Move>;
+  priceLog: Record<string, [number, number][]>;
   lastSeq: number;
   count: number;
 }
@@ -109,5 +124,5 @@ export interface AppRelease { version: string; notes: string; at: number; force:
 export const TZ = 5 * 3600_000;
 export const dayKey = (ts: number) => new Date(ts + TZ).toISOString().slice(0, 10);
 export const EXPENSE_CATS = ['Xom ashyo', 'Ish haqi', 'Yoqilg‘i', 'Ijara', 'Kommunal', 'Ta’mirlash', 'Soliq', 'Qadoq', 'Boshqa'];
-export const INCOME_CATS = ['Savdo', 'Qarz qaytdi', 'Investitsiya', 'Boshqa'];
+export const INCOME_CATS = ['Savdo', 'Investitsiya', 'Boshqa'];
 export const BREAD_COLORS = ['#c47a1e', '#0f8a6a', '#2f6fde', '#b4469b', '#d23c34', '#7a5cff', '#138a5b', '#a1662f'];

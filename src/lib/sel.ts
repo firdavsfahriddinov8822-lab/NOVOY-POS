@@ -1,5 +1,6 @@
 import type { BizEvent, BizState, Bread } from '../../shared/types.ts';
 import { PAY_LABEL, dayKey } from '../../shared/types.ts';
+import { metres } from '../../shared/arrive.ts';
 import { som, num } from './format.ts';
 
 export const breadsOf = (s: BizState): Bread[] => Object.values(s.breads).filter(b => !b.archived).sort((a, b) => a.name.localeCompare(b.name));
@@ -10,6 +11,15 @@ export const carTotal = (s: BizState, courierId: string) => Object.values(s.cour
 export const lines = (s: BizState, items: { breadId: string; qty: number }[]) => items.map(i => `${s.breads[i.breadId]?.name ?? '?'} ×${num(i.qty)}`).join(', ');
 export const sumQty = (items: { qty: number }[]) => items.reduce((a, i) => a + i.qty, 0);
 
+/** Yetkazish do'kondan uzoqda yozilgan bo'lsa — masofa (metr). 300 m gacha e'tiborsiz. */
+export function farFrom(e: BizEvent, s: BizState): number | null {
+  if (e.type !== 'delivery.complete' || !e.at) return null;
+  const x = s.shops[e.shopId]; if (!x?.lat) return null;
+  const d = metres(e.at, { lat: x.lat, lng: x.lng! }) - (e.at.acc ?? 0);
+  return d > 300 ? d : null;
+}
+export const farText = (d: number) => `Do‘kondan ${d < 1000 ? Math.round(d / 10) * 10 + ' m' : (d / 1000).toFixed(1) + ' km'} uzoqda yozildi`;
+
 export interface Desc { title: string; detail: string; amount?: number; sign?: 1 | -1; icon: string }
 export function describe(e: BizEvent, s: BizState, nameOf: (id?: string) => string): Desc {
   const b = (id?: string) => (id ? s.breads[id]?.name ?? 'Non' : '');
@@ -18,11 +28,15 @@ export function describe(e: BizEvent, s: BizState, nameOf: (id?: string) => stri
     case 'settings.set': return { icon: '⚙️', title: 'Sozlamalar o‘zgardi', detail: Object.keys(e.settings).join(', ') };
     case 'bread.upsert': return { icon: '🥖', title: `Non turi: ${e.name}`, detail: `${som(e.price)} so‘m${e.archived ? ' · arxivlandi' : ''}` };
     case 'material.upsert': return { icon: '🌾', title: `Xom ashyo: ${e.name}`, detail: e.unit };
+    case 'shop.locate': return { icon: '📍', title: `Joyi belgilandi: ${shop(e.shopId)}`, detail: '' };
     case 'shop.upsert': return { icon: '🏪', title: `Do‘kon: ${e.name}`, detail: e.address ?? '' };
     case 'material.in': return { icon: '📥', title: `Xom ashyo keldi: ${s.materials[e.materialId]?.name ?? ''}`, detail: `${num(e.qty)} ${s.materials[e.materialId]?.unit ?? ''}${e.supplier ? ' · ' + e.supplier : ''}${e.total > e.paid ? ` · qarz ${som(e.total - e.paid)}` : ''}`, amount: e.paid, sign: -1 };
     case 'bake.add': return { icon: '🔥', title: `Non pishdi: ${b(e.breadId)}`, detail: `${num(e.qty)} dona${e.bakerId && e.bakerId !== e.by ? ' · ' + nameOf(e.bakerId) : ''}` };
     case 'stock.out': return { icon: '🗑️', title: `Chiqim: ${e.breadId ? b(e.breadId) : s.materials[e.materialId!]?.name ?? ''}`, detail: `${num(e.qty)} · ${e.reason}` };
     case 'courier.load': return { icon: '🚚', title: `Dastavchikka berildi: ${nameOf(e.courierId)}`, detail: lines(s, e.items) };
+    case 'move.offer': return { icon: e.dir === 'load' ? '🚚' : '↩️', title: e.dir === 'load' ? (e.by === e.courierId ? `${nameOf(e.courierId)} non oldi` : `${nameOf(e.courierId)}ga berildi`) : `${nameOf(e.courierId)} qaytardi`, detail: lines(s, e.items) };
+    case 'move.answer': return { icon: e.dup ? '🔁' : '🤝', title: e.dup ? 'Takror yozilgan yuk' : `Non olindi: ${nameOf(e.by)}`, detail: e.items.length ? lines(s, e.items) : 'Non o‘tmadi' };
+    case 'move.ack': return { icon: e.ok ? '👍' : '⚠️', title: e.ok ? 'Yuk to‘g‘ri' : 'Yuk noto‘g‘ri deyildi', detail: s.moves[e.moveId] ? lines(s, s.moves[e.moveId].items) : '' };
     case 'courier.unload': return { icon: '↩️', title: `Dastavchik qaytardi: ${nameOf(e.courierId)}`, detail: lines(s, e.items) };
     case 'order.create': return { icon: '🧾', title: `Buyurtma: ${shop(e.shopId)}`, detail: lines(s, e.items) + (e.forDate ? ` · ${e.forDate}` : '') };
     case 'order.assign': return { icon: '👤', title: 'Buyurtma biriktirildi', detail: nameOf(e.courierId) };
@@ -54,12 +68,16 @@ export function periodReport(history: BizEvent[], s: BizState, from: string, to:
   const bb = (id: string) => (r.byBread[id] ??= { qty: 0, sum: 0, baked: 0 });
   const bc = (id: string) => (r.byCourier[id] ??= { given: 0, delivered: 0, returned: 0, collected: 0 });
   const day = (k: string) => (r.byDay[k] ??= { sales: 0, expenses: 0 });
+  const loads = new Map<string, string>(); // yuk → dastavchik
   for (const e of history) {
     if (reversed.has(e.id)) continue;
+    if (e.type === 'move.offer' && e.dir === 'load' && e.by !== e.courierId) loads.set(e.moveId, e.courierId);
     const k = dayKey(e.ts); if (k < from || k > to) continue;
     switch (e.type) {
       case 'bake.add': r.baked += e.qty; bb(e.breadId).baked += e.qty; break;
       case 'courier.load': bc(e.courierId).given += sumQty(e.items); break;
+      case 'move.offer': if (e.dir === 'load' && e.by === e.courierId) bc(e.courierId).given += sumQty(e.items); break;
+      case 'move.answer': { const c = loads.get(e.moveId); if (c) bc(c).given += sumQty(e.items); break; }
       case 'stock.out': if (e.breadId) r.writeoff += e.qty; break;
       case 'sale.create': {
         const sum = e.items.reduce((a, i) => a + i.qty * i.price, 0) - (e.discount ?? 0); const paid = Math.min(e.paid, sum);
@@ -89,5 +107,10 @@ export function periodReport(history: BizEvent[], s: BizState, from: string, to:
     }
   }
   return r;
+}
+/** Foyda. Tannarx hisoblangan bo'lsa, xom ashyo xaridi qayta ayirilmaydi (u tannarx ichida). */
+export function profitOf(r: Pick<Report, 'sales' | 'cogs' | 'expenses' | 'byExpense'>): number {
+  const mats = (r.byExpense['Xom ashyo'] ?? 0) + (r.byExpense['Yetkazib beruvchi'] ?? 0);
+  return r.sales - r.cogs - (r.cogs > 0 ? r.expenses - mats : r.expenses);
 }
 export type Report = ReturnType<typeof periodReport>;

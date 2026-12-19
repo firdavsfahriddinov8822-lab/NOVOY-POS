@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
+import { TILES } from './DriveMap.tsx';
 
 export interface Marker { id: string; lat: number; lng: number; color: string; emoji: string; label: string; pulse?: boolean }
 
@@ -13,7 +14,7 @@ export default function MapView({ markers, height = 320, onPick, picked, fit = t
   useEffect(() => {
     if (!el.current) return;
     const m = L.map(el.current, { zoomControl: false, attributionControl: true, fadeAnimation: false, zoomAnimation: false, markerZoomAnimation: false }).setView([41.3111, 69.2797], 12);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+    L.tileLayer(TILES, { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
     L.control.zoom({ position: 'bottomright' }).addTo(m);
     layer.current = L.layerGroup().addTo(m);
     m.on('click', ev => pickRef.current?.(ev.latlng.lat, ev.latlng.lng));
@@ -29,7 +30,10 @@ export default function MapView({ markers, height = 320, onPick, picked, fit = t
     if (picked) all.push({ id: 'picked', lat: picked.lat, lng: picked.lng, color: '#d23c34', emoji: '📍', label: 'Tanlangan joy' });
     for (const k of all) {
       const icon = L.divIcon({ className: '', html: `<div class="pin ${k.pulse ? 'live-dot' : ''}" style="background:${k.color}"><span>${k.emoji}</span></div>`, iconSize: [34, 34], iconAnchor: [17, 34] });
-      L.marker([k.lat, k.lng], { icon }).bindTooltip(k.label, { direction: 'top', offset: [0, -30] }).addTo(g);
+      const tip = document.createElement('span'); tip.textContent = k.label; // matn, HTML emas
+      const drag = k.id === 'picked' && !!pickRef.current;
+      const mk = L.marker([k.lat, k.lng], { icon, draggable: drag }).bindTooltip(tip, { direction: 'top', offset: [0, -30] }).addTo(g);
+      if (drag) mk.on('dragend', () => { const p = mk.getLatLng(); pickRef.current?.(p.lat, p.lng); });
     }
     if (fit && all.length && !fitted.current) {
       fitted.current = true;

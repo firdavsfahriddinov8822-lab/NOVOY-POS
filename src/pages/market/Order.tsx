@@ -28,7 +28,7 @@ export default function Order() {
   if (!shop) return <Page title="Non buyurtma qilish"><Card><Empty title="Do‘kon ma’lumoti yuklanmoqda" text="Internet ulanganda novvoyxona ma’lumotlari keladi." /></Card></Page>;
   const send = () => {
     const items = linesOf(qty); if (!items.length) return e.toast('Non sonini kiriting', 'err');
-    if (e.emit({ type: 'order.create', orderId: uid(), shopId, items, note: note.trim() || undefined, forDate: when === 'tomorrow' ? shiftDay(todayKey(), 1) : undefined })) { e.toast('Buyurtma yuborildi ✓'); setQty({}); setNote(''); go('myorders'); }
+    if (e.emit({ type: 'order.create', orderId: uid(), shopId, items, note: note.trim() || undefined, forDate: when === 'tomorrow' ? shiftDay(todayKey(), 1) : undefined })) { e.toast(e.conn === 'online' ? 'Buyurtma yuborildi ✓' : 'Telefonda turibdi, internet kelsa ketadi', e.conn === 'online' ? 'ok' : 'info'); setQty({}); setNote(''); go('myorders'); }
   };
   return (
     <Page title="Non buyurtma qilish" sub={s.settings.name} actions={mine.length < 4 && <button className="btn btn-sm" onClick={() => setAddBr(true)}><Plus size={15} />Filial</button>}>

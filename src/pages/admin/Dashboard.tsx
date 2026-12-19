@@ -2,8 +2,10 @@ import { useMemo, useState } from 'react';
 import { useEngine } from '../../lib/engine.ts';
 import { Page, Card, Stat, Bars, Avatar, Empty, Seg, cx } from '../../ui/kit.tsx';
 import { som, todayKey, shiftDay, dayLabel, ago } from '../../lib/format.ts';
-import { breadsOf, openOrders, materialsOf, carTotal, periodReport } from '../../lib/sel.ts';
-import { totalDebt, reserved } from '../../../shared/reducer.ts';
+import { breadsOf, openOrders, materialsOf, carTotal, periodReport, profitOf, lines, farFrom, farText } from '../../lib/sel.ts';
+import { totalDebt, reserved, moveDiff } from '../../../shared/reducer.ts';
+import { FlowCard } from './Settings.tsx';
+import { moveText } from '../../ui/Moves.tsx';
 import { go } from '../../ui/store.ts';
 import { TrendingUp, Wallet, Receipt, Flame, Truck, Undo2, AlertTriangle, Coins, ShoppingCart, ClipboardList } from 'lucide-react';
 
@@ -27,7 +29,9 @@ export default function Dashboard() {
   const orders = openOrders(s);
   const cash = s.money.cash;
   const delta = (a: number, b?: number) => (b ? `${a >= b ? '▲' : '▼'} ${Math.abs(Math.round(((a - b) / (b || 1)) * 100))}% kechaga nisbatan` : `${range[0] === range[1] ? '' : range[0] + ' — '}${range[1]}`);
-  const profit = d.sales - d.cogs - d.expenses;
+  const profit = profitOf(r);
+  const far = useMemo(() => e.history().filter(x => Date.now() - x.ts < 2 * 86_400_000 && !s.reversed[x.id] && farFrom(x, s) !== null).slice(-10).reverse(), [e.ver]);
+  const odd = Object.values(s.moves).filter(m => m.ok === false || moveDiff(m) !== 0).sort((a, b) => b.at - a.at);
 
   return (
     <Page title="Bosh sahifa" sub={s.settings.name} wide actions={<button className="btn btn-primary btn-sm lg:btn-md" onClick={() => go('pos')}><ShoppingCart size={17} />Kassa</button>}>
@@ -42,6 +46,11 @@ export default function Dashboard() {
         <div className="absolute -right-16 -top-16 size-56 rounded-full bg-white/10" />
       </div>
 
+      <FlowCard hideOn />
+      {odd.length > 0 && <Card title={<span className="flex items-center gap-2"><AlertTriangle size={16} className="text-error" />Tekshiring: non soni to‘g‘ri kelmadi</span>}><div className="divide-y divide-base-300/60">{odd.map(m => <div key={m.id} className="py-2.5 text-sm"><b>{e.nameOf(m.by)} {m.dir === 'load' ? '→ ' + e.nameOf(m.courierId) : '→ sex'}</b>: {lines(s, m.items)}<div className="text-xs font-bold text-error">{moveText(m, id => e.nameOf(id))[0]}</div><div className="text-xs opacity-60">{ago(m.at)}</div></div>)}</div></Card>}
+
+      {far.length > 0 && <Card title={<span className="flex items-center gap-2"><AlertTriangle size={16} className="text-warning" />Uzoqdan yozilgan yetkazish</span>}><div className="divide-y divide-base-300/60">{far.map(x => x.type === 'delivery.complete' && <div key={x.id} className="py-2.5 text-sm"><b>{e.nameOf(x.by)} → {s.shops[x.shopId]?.name}</b>: {lines(s, x.items)}<div className="text-xs font-bold text-warning">{farText(farFrom(x, s)!)}</div><div className="text-xs opacity-60">{ago(x.ts)}</div></div>)}</div></Card>}
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Stat label="Pishgan non" value={som(d.baked)} unit="dona" icon={<Flame size={17} />} />
         <Stat label="Sotilgan + yetkazilgan" value={som(d.sold + d.delivered)} unit="dona" icon={<TrendingUp size={17} />} />
@@ -53,8 +62,8 @@ export default function Dashboard() {
         <Stat label="Mashinalarda" value={som(e.couriers().reduce((a, c) => a + carTotal(s, c.id), 0))} unit="dona" icon={<Truck size={17} />} onClick={() => go('orders')} />
       </div>
 
-      <div className="grid lg:grid-cols-[1.6fr_1fr] gap-4">
-        <Card title="14 kunlik dinamika" action={<div className="flex gap-3 text-[11px] font-bold"><span className="flex items-center gap-1"><i className="size-2.5 rounded bg-primary" />Savdo</span><span className="flex items-center gap-1"><i className="size-2.5 rounded bg-error/70" />Xarajat</span></div>}>
+      <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1fr] gap-4">
+        <Card title="14 kunlik dinamika" action={<div className="flex gap-3 text-xs font-bold"><span className="flex items-center gap-1"><i className="size-2.5 rounded bg-primary" />Savdo</span><span className="flex items-center gap-1"><i className="size-2.5 rounded bg-error/70" />Xarajat</span></div>}>
           <Bars data={days.map(k => ({ label: dayLabel(k).split(' ')[0], a: s.daily[k]?.sales ?? 0, b: s.daily[k]?.expenses ?? 0 }))} />
         </Card>
         <Card title="Sexdagi non" action={<a href="#/stock" className="text-xs font-bold text-primary">Ombor →</a>}>
@@ -72,7 +81,7 @@ export default function Dashboard() {
         </Card>
       </div>
 
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card title="Eng ko‘p sotilgan non">
           {topBreads.length ? <div className="space-y-3">{topBreads.map(([id, v]) => (
             <div key={id}><div className="flex justify-between text-sm"><span className="font-bold">{s.breads[id]?.name ?? '—'}</span><span className="num opacity-70">{som(v.qty)} dona · <b>{som(v.sum)}</b> so‘m</span></div>
@@ -91,7 +100,7 @@ export default function Dashboard() {
         </Card>
       </div>
 
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card title="Jamoa">
           {team.length ? <div className="divide-y divide-base-300/60">{team.map(u => (
             <div key={u.id} className="flex items-center gap-3 py-2.5">

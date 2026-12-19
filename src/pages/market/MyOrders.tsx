@@ -27,6 +27,7 @@ export default function MyOrders() {
             <div className="flex items-center justify-between gap-2"><span className="text-xs num opacity-55">{dt(o.createdAt)}{o.forDate ? ` · ${o.forDate} uchun` : ''}</span><span className={cx('badge badge-sm font-bold', ST[o.status][1])}>{ST[o.status][0]}</span></div>
             {mine.length > 1 && <div className="text-xs font-bold text-primary mt-1">🏪 {s.shops[o.shopId]?.name}</div>}
             <div className="font-bold mt-1">{lines(s, o.items)} <span className="opacity-50 font-semibold">({sumQty(o.items)})</span></div>
+            {e.pending.some(p => p.type === 'order.create' && p.orderId === o.id) && <div className="text-xs font-bold text-warning">Telefonda turibdi, internet kelsa ketadi</div>}
             {o.note && <div className="text-xs opacity-60">📝 {o.note}</div>}
             {o.status === 'delivered' && <div className="text-sm mt-1 num">Summa {som(o.total)} · to‘landi {som(o.paid)}</div>}
             <div className="flex gap-2 mt-2">

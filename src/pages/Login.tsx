@@ -75,7 +75,7 @@ export default function Login() {
             </div>
           </div>
           <button type="button" className="btn btn-outline w-full mt-6 rounded-2xl" onClick={() => setReg(true)}><Store size={18} />Do‘kon akkaunti ochish</button>
-          <p className="text-[11.5px] opacity-50 mt-4 text-center lg:text-left">Rolingiz (egasi, ishchi, dastavchik, do‘kon) raqamingizga qarab avtomatik ochiladi. Parolni unutsangiz — rahbaringizga murojaat qiling.</p>
+          <p className="text-xs opacity-50 mt-4 text-center lg:text-left">Rolingiz (egasi, ishchi, dastavchik, do‘kon) raqamingizga qarab avtomatik ochiladi. Parolni unutsangiz — rahbaringizga murojaat qiling.</p>
         </form>
       </div>
       <Advanced open={adv} onClose={() => setAdv(false)} />

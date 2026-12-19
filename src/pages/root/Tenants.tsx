@@ -33,7 +33,7 @@ export default function Tenants() {
         <Stat label="Oylik daromad (MRR)" value={som(o.totals.mrr)} unit="so‘m" icon={<Banknote size={17} />} tone="brand" hint={`30 kunda tushgan: ${som(o.totals.paidThisMonth)}`} />
       </div>}
       <div className="flex flex-col sm:flex-row gap-2"><label className="input grow"><Search size={18} className="opacity-50" /><input placeholder="Nomi, telefon, login…" value={q} onChange={x => setQ(x.target.value)} /></label><Seg value={f} onChange={setF} items={[['all', 'Hammasi'], ['due', 'To‘lov'], ['blocked', 'Bloklangan']]} /></div>
-      {!o ? <div className="grid place-items-center p-10"><span className="loading loading-spinner text-primary" /></div> : list.length ? <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">{list.map(t => (
+      {!o ? <div className="grid place-items-center p-10"><span className="loading loading-spinner text-primary" /></div> : list.length ? <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">{list.map(t => (
         <button key={t.id} onClick={() => setSel(t.id)} className="panel p-4 text-left tap">
           <div className="flex items-start gap-3"><div className="size-11 rounded-2xl crust grid place-items-center font-extrabold text-lg">{t.name[0]}</div>
             <div className="grow min-w-0"><div className="font-extrabold truncate">{t.name}</div><div className="text-xs opacity-60 truncate num">{t.owner?.name} · {phoneFmt(t.owner?.phone)}</div></div>
@@ -67,7 +67,7 @@ function NewTenant({ open, onClose, onDone }: { open: boolean; onClose: () => vo
       <Field label="Egasining ismi"><input className="input" value={f.ownerName} onChange={x => setF({ ...f, ownerName: x.target.value })} /></Field>
       <Field label="Egasining telefoni (login)"><PhoneInput value={phone} onChange={setPhone} /></Field>
       <Field label="Parol"><input className="input font-bold" value={f.password} onChange={x => setF({ ...f, password: x.target.value })} placeholder="kamida 6 belgi" /></Field>
-      <Field label="Tarif"><div className="grid grid-cols-3 gap-2">{(Object.keys(TARIFFS) as Tariff[]).map(k => <button key={k} className={cx('btn h-auto py-2 flex-col', f.tariff === k && 'btn-primary')} onClick={() => setF({ ...f, tariff: k })}><span>{TARIFFS[k].label}</span><span className="text-[11px] font-semibold opacity-75 num">{som(TARIFFS[k].price)}</span></button>)}</div></Field>
+      <Field label="Tarif"><div className="grid grid-cols-3 gap-2">{(Object.keys(TARIFFS) as Tariff[]).map(k => <button key={k} className={cx('btn h-auto py-2 flex-col', f.tariff === k && 'btn-primary')} onClick={() => setF({ ...f, tariff: k })}><span>{TARIFFS[k].label}</span><span className="text-xs font-semibold opacity-75 num">{som(TARIFFS[k].price)}</span></button>)}</div></Field>
       <Field label="Sinov muddati (kun)"><input className="input num" inputMode="numeric" value={f.trialDays} onChange={x => setF({ ...f, trialDays: Number(x.target.value.replace(/\D/g, '')) || 0 })} /></Field>
     </Sheet>
   );
@@ -109,7 +109,7 @@ function TenantSheet({ t, onClose, reload }: { t: T; onClose: () => void; reload
       <div className="divide-y divide-base-300/60">{t.users.map(u => (
         <div key={u.id} className={cx('flex items-center gap-2.5 py-2', !u.active && 'opacity-45')}>
           <Avatar name={u.name} src={u.avatar} size={34} online={u.online} />
-          <div className="grow min-w-0"><div className="font-bold text-sm truncate">{u.name}</div><div className="text-[11px] opacity-60 num">{phoneFmt(u.phone)} · {{ admin: 'Egasi', worker: 'Ishchi', courier: 'Dastavchik', market: 'Do‘kon', root: '' }[u.role]}</div></div>
+          <div className="grow min-w-0"><div className="font-bold text-sm truncate">{u.name}</div><div className="text-xs opacity-60 num">{phoneFmt(u.phone)} · {{ admin: 'Egasi', worker: 'Ishchi', courier: 'Dastavchik', market: 'Do‘kon', root: '' }[u.role]}</div></div>
           <div className="dropdown dropdown-end">
             <button tabIndex={0} className="btn btn-ghost btn-xs">•••</button>
             <ul tabIndex={0} className="dropdown-content menu bg-base-100 rounded-box z-10 w-56 p-2 shadow-lg border border-base-300">
@@ -128,7 +128,7 @@ function TenantSheet({ t, onClose, reload }: { t: T; onClose: () => void; reload
       <AddAdmin tid={t.id} onDone={reload} />
       {t.payments.length > 0 && <><div className="font-extrabold text-sm pt-1">To‘lovlar tarixi</div><div className="text-sm divide-y divide-base-300/60">{t.payments.slice().reverse().map((p, i) => <div key={i} className="flex justify-between py-1.5"><span>{dateFull(p.at)} · {p.months} oy</span><span className="num font-bold">{som(p.amount)}</span></div>)}</div></>}
       <button className="btn btn-error btn-outline btn-sm w-full" onClick={async () => { const r = await ask(`“${t.name}” novvoyxonasi, barcha akkauntlari va serverdagi ma’lumotlari o‘chirilsinmi? Tasdiqlash uchun nomini yozing.`, { danger: true, input: t.name, ok: 'O‘chirish' }); if (r === t.name) { await call(`/api/root/tenants/${t.id}`, {}, 'Novvoyxona o‘chirildi', 'DELETE'); onClose(); } else if (r) e.toast('Nomi mos kelmadi', 'err'); }}>🗑 Novvoyxonani o‘chirish</button>
-      <div className="text-[11px] opacity-50">Parollar bir tomonlama shifrlangan (scrypt) — eski parolni hech kim, hatto server ham ko‘ra olmaydi. Yangisini o‘rnating.</div>
+      <div className="text-xs opacity-50">Parollar bir tomonlama shifrlangan (scrypt) — eski parolni hech kim, hatto server ham ko‘ra olmaydi. Yangisini o‘rnating.</div>
     </Sheet>
   );
 }

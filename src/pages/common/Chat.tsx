@@ -37,7 +37,7 @@ export default function Chat() {
             {sorted.length ? sorted.map(i => { const l = last(i.id), n = e.unread(i.id); return (
               <button key={i.id} onClick={() => go('chat/' + encodeURIComponent(i.id))} className={cx('flex items-center gap-3 px-4 py-3 w-full text-left hover:bg-base-200/60', chatId === i.id && 'bg-base-200')}>
                 {i.icon ? <div className="size-11 rounded-full crust grid place-items-center shrink-0">{i.icon === 'team' ? <Users size={20} /> : <LifeBuoy size={20} />}</div> : <Avatar name={i.title} src={i.avatar} size={44} online={i.online} />}
-                <div className="grow min-w-0"><div className="flex justify-between gap-2"><span className="font-bold truncate">{i.title}</span>{l && <span className="text-[11px] opacity-50 num shrink-0">{Date.now() - l.ts < 86_400_000 ? time(l.ts) : date(l.ts)}</span>}</div>
+                <div className="grow min-w-0"><div className="flex justify-between gap-2"><span className="font-bold truncate">{i.title}</span>{l && <span className="text-xs opacity-50 num shrink-0">{Date.now() - l.ts < 86_400_000 ? time(l.ts) : date(l.ts)}</span>}</div>
                   <div className="flex justify-between gap-2"><span className="text-xs opacity-60 truncate">{l ? (l.from === me.id ? 'Siz: ' : '') + (l.text ?? (l.image ? '📷 Rasm' : '🎤 Ovozli xabar')) : i.sub}</span>{n > 0 && <span className="badge badge-primary badge-sm font-bold">{n}</span>}</div></div>
               </button>); }) : <Empty title="Chat yo‘q" text="Xodimlar qo‘shilgach paydo bo‘ladi" />}
           </div>
@@ -91,14 +91,14 @@ function Conversation({ item }: { item: ChatItem }) {
           const newDay = i === 0 || date(msgs[i - 1].ts) !== date(m.ts);
           return (
             <div key={m.id}>
-              {newDay && <div className="text-center my-3"><span className="badge badge-ghost text-[11px]">{date(m.ts)}</span></div>}
+              {newDay && <div className="text-center my-3"><span className="badge badge-ghost text-xs">{date(m.ts)}</span></div>}
               <div className={cx('flex', mine ? 'justify-end' : 'justify-start')}>
                 <div className={cx('max-w-[80%] rounded-2xl px-3 py-2 shadow-sm', mine ? 'bg-primary text-primary-content rounded-br-md' : 'bg-base-100 rounded-bl-md')}>
-                  {showName && <div className="text-[11px] font-bold text-primary mb-0.5">{e.nameOf(m.from)}</div>}
+                  {showName && <div className="text-xs font-bold text-primary mb-0.5">{e.nameOf(m.from)}</div>}
                   {m.image && <img src={m.image} className="rounded-xl max-h-72 mb-1 cursor-pointer" onClick={() => window.open(m.image)} alt="" />}
                   {m.audio && <Voice src={m.audio} sec={m.audioSec} mine={mine} />}
                   {m.text && <div className="whitespace-pre-wrap break-words text-[14.5px]">{m.text}</div>}
-                  <div className={cx('text-[10px] num text-right mt-0.5', mine ? 'opacity-75' : 'opacity-45')}>{time(m.ts)}{mine && (pend.has(m.id) ? ' · ⏱' : ' · ✓')}</div>
+                  <div className={cx('text-xs num text-right mt-0.5', mine ? 'opacity-75' : 'opacity-45')}>{time(m.ts)}{mine && (pend.has(m.id) ? ' · ⏱' : ' · ✓')}</div>
                 </div>
               </div>
             </div>

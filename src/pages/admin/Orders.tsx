@@ -37,7 +37,7 @@ export default function Orders() {
 
   return (
     <Page title="Buyurtmalar va dastavka" sub={`${orders.length} ta ochiq buyurtma`} wide actions={<button className="btn btn-primary btn-sm lg:btn-md" onClick={() => setAdd(true)}><Plus size={17} />Buyurtma</button>}>
-      <div className="grid lg:grid-cols-[1.5fr_1fr] gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-[1.5fr_1fr] gap-4">
         <Card title="Jonli xarita" pad={false}><div className="p-3"><Suspense fallback={<div className="h-[420px] skeleton rounded-2xl" />}><MapView markers={markers} height={420} /></Suspense></div></Card>
         <Card title="Dastavchiklar">
           {couriers.length ? <div className="space-y-3">{couriers.map(c => {
@@ -47,8 +47,8 @@ export default function Orders() {
               <div key={c.id} className="rounded-2xl bg-base-200/60 p-3">
                 <div className="flex items-center gap-3">
                   <Avatar name={c.name} src={c.avatar} size={38} online={e.online.has(c.id)} />
-                  <div className="grow min-w-0"><div className="font-bold truncate">{c.name}</div><div className="text-xs opacity-60">{loc ? `📍 ${ago(loc.ts)}` : 'Joylashuv yo‘q'} · {mine.length} ta buyurtma</div>{(!loc || Date.now() - loc.ts > 10 * 60_000) && e.online.has(c.id) && <div className="text-[11px] font-bold text-error">⚠ GPS ma’lumoti kelmayapti</div>}</div>
-                  <div className="text-right"><div className="num font-extrabold">{carTotal(s, c.id)}</div><div className="text-[10px] opacity-55">mashinada</div></div>
+                  <div className="grow min-w-0"><div className="font-bold truncate">{c.name}</div><div className="text-xs opacity-60">{loc ? `📍 ${ago(loc.ts)}` : 'Joylashuv yo‘q'} · {mine.length} ta buyurtma</div>{(!loc || Date.now() - loc.ts > 10 * 60_000) && e.online.has(c.id) && <div className="text-xs font-bold text-error">⚠ GPS ma’lumoti kelmayapti</div>}</div>
+                  <div className="text-right"><div className="num font-extrabold">{carTotal(s, c.id)}</div><div className="text-xs opacity-55">mashinada</div></div>
                 </div>
                 <div className="text-xs opacity-70 mt-2 truncate">{Object.entries(s.courierStock[c.id] ?? {}).filter(([, q]) => q > 0).map(([b, q]) => `${s.breads[b]?.name} ${q}`).join(' · ') || 'Mashina bo‘sh'}</div>
                 {status[c.id] && <div className="text-xs font-semibold mt-1.5 text-info">{status[c.id]}</div>}

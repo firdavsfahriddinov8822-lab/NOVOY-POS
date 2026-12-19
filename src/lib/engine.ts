@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from 'react';
 import type { BizEvent, BizState, ChatMsg, EventBody, PublicUser, BillingInfo, AppRelease } from '../../shared/types.ts';
 import { reduce, apply, validate, authorize, cloneState, emptyState, BizError } from '../../shared/reducer.ts';
+import { cleanEvent, orderLimit } from '../../shared/guard.ts';
 import { idbGet, idbSet } from './idb.ts';
 import { discover, markBad, modes, IS_NATIVE, type DiscoverInfo } from './discover.ts';
 import { uid } from './format.ts';
@@ -10,11 +11,12 @@ export const APP_VERSION: string = __APP_VERSION__;
 
 export interface Session { token: string; user: PublicUser; tenant: { id: string; name: string; tariff: string } | null; billing: BillingInfo | null; impersonated?: boolean }
 export type Conn = 'searching' | 'connecting' | 'online' | 'offline' | 'noserver' | 'ready';
-export interface Contact extends PublicUser { online?: boolean; canChat?: boolean }
+export interface Contact extends PublicUser { online?: boolean; canChat?: boolean; app?: string }
 export interface Toast { id: number; text: string; kind: 'ok' | 'err' | 'info' }
 export interface Loc { lat: number; lng: number; acc?: number; speed?: number; ts: number }
 
 type Listener = () => void;
+const UNDOABLE = new Set<string>(['bake.add', 'stock.out', 'material.in', 'courier.load', 'courier.unload', 'move.offer', 'move.answer', 'delivery.complete', 'sale.create', 'cash.move', 'debt.pay', 'cash.handover']);
 
 class Engine {
   base = '';
@@ -28,6 +30,13 @@ class Engine {
   events: BizEvent[] = [];
   archive: BizEvent[] = []; // serverdan o'chgan eski tarix (faqat shu telefonda)
   pending: BizEvent[] = [];
+  /** server qabul qilmagan yozuvlar — foydalanuvchi ko'rmaguncha turadi */
+  rejected: { e: BizEvent; error: string; at: number }[] = [];
+  /** ochilishi kerak bo'lgan "non oldingizmi" oynasi */
+  openMove: string | null = null;
+  gpsError: string | null = null;
+  gpsRetry?: () => void;
+  undo: { id: string; until: number } | null = null;
   confirmed: BizState = emptyState();
   state: BizState = emptyState();
   // boshqalar
@@ -159,18 +168,18 @@ class Engine {
     await this.setSession(s);
   }
   private resetMem() {
-    this.baseState = emptyState(); this.baseSeq = 0; this.events = []; this.archive = []; this.pending = []; this.confirmed = emptyState(); this.state = emptyState();
+    this.baseState = emptyState(); this.baseSeq = 0; this.events = []; this.archive = []; this.pending = []; this.rejected = []; this.undo = null; this.confirmed = emptyState(); this.state = emptyState();
     this.chat.clear(); this.chatPending = []; this.chatSeq = 0; this.locSince = 0; this.relAt = 0; this.usersVer = 0; this.vers = null; this.lastFull = 0; this.users = []; this.online.clear(); this.locs.clear(); this.avail = {};
   }
 
   // ---------------- lokal saqlash ----------------
   private async loadLocal() {
     this.resetMem();
-    const [base, events, pending, chat, users, archive] = await Promise.all([
+    const [base, events, pending, chat, users, archive, rejected] = await Promise.all([
       idbGet<{ s: BizState; seq: number }>(this.key('base')), idbGet<BizEvent[]>(this.key('events')), idbGet<BizEvent[]>(this.key('pending')),
-      idbGet<{ msgs: ChatMsg[]; pending: ChatMsg[]; seq: number }>(this.key('chat')), idbGet<Contact[]>(this.key('users')), idbGet<BizEvent[]>(this.key('archive')),
+      idbGet<{ msgs: ChatMsg[]; pending: ChatMsg[]; seq: number }>(this.key('chat')), idbGet<Contact[]>(this.key('users')), idbGet<BizEvent[]>(this.key('archive')), idbGet<typeof this.rejected>(this.key('rejected')),
     ]);
-    this.archive = archive ?? [];
+    this.archive = archive ?? []; this.rejected = rejected ?? [];
     if (base) { this.baseState = base.s; this.baseSeq = base.seq; }
     this.events = events ?? []; this.pending = pending ?? [];
     if (chat) { for (const m of chat.msgs) this.chat.set(m.id, m); this.chatPending = chat.pending ?? []; this.chatSeq = chat.seq; }
@@ -191,6 +200,7 @@ class Engine {
         idbSet(this.key('chat'), { msgs: [...this.chat.values()], pending: this.chatPending, seq: this.chatSeq }),
         idbSet(this.key('users'), this.users),
         idbSet(this.key('archive'), this.archive),
+        idbSet(this.key('rejected'), this.rejected),
       ]);
     } catch (e) { this.toast('Lokal saqlashda xato: ' + (e as Error).message, 'err'); }
   }
@@ -210,21 +220,32 @@ class Engine {
   /** Yangi yozuv: telefonda darhol qo'llanadi, internet bo'lsa serverga ketadi. */
   emit(body: EventBody, silent = false): BizEvent | null {
     const me = this.me; if (!me) return null;
-    const e = { ...body, id: uid(), ts: Date.now(), by: me.id } as BizEvent;
+    let e = { ...body, id: uid(), ts: Date.now(), by: me.id } as BizEvent;
     try {
+      e = cleanEvent(e);
       const err = authorize({ id: me.id, role: me.role, shopId: me.shopId, shopIds: me.shopIds }, e, this.state);
       if (err) throw new BizError(err);
       if (me.role === 'market' && e.type === 'order.create') {
         // Do'kon sex qoldig'ini ko'rmaydi — server yuborgan "bo'sh" miqdor bilan tekshiriladi, yakuniy tekshiruv serverda
         if (!e.items.length || e.items.some(i => !(i.qty > 0))) throw new BizError('Non sonini kiriting');
+        const lim = orderLimit(e, this.state); if (lim) throw new BizError(lim);
         if (!e.forDate) for (const i of e.items) { const av = this.avail[i.breadId]; if (av !== undefined && av < i.qty) throw new BizError(`${this.state.breads[i.breadId]?.name ?? 'Non'}: faqat ${av} ta qoldi`); }
       } else validate(this.state, e);
     } catch (x) { this.toast((x as Error).message, 'err'); return null; }
     this.pending.push(e);
+    if (me.role !== 'market' && UNDOABLE.has(e.type)) { const u = { id: e.id, until: Date.now() + 10_000 }; this.undo = u; setTimeout(() => { if (this.undo === u) { this.undo = null; this.changed(); } }, 10_000); }
     this.refreshView(); this.saveSoon(); this.changed();
     this.send({ t: 'event', e });
     if (!silent && this.conn !== 'online') this.toast('Saqlandi — internet kelganda yuboriladi', 'info');
     return e;
+  }
+
+  undoLast() { const u = this.undo; if (!u) return; this.undo = null; if (this.emit({ type: 'reverse', eventId: u.id, reason: 'Xato yozilgan' }, true)) this.toast('Yozuv bekor qilindi', 'info'); this.changed(); }
+  /** O'tmagan yozuvni yangidan yuborish yoki ro'yxatdan olish */
+  resolveRejected(id: string, retry: boolean) {
+    const r = this.rejected.find(x => x.e.id === id); if (!r) return;
+    if (retry) { const { id: _i, ts: _t, by: _b, seq: _s, late: _l, ...body } = r.e as any; if (!this.emit(body)) return; }
+    this.rejected = this.rejected.filter(x => x !== r); this.saveSoon(); this.changed();
   }
 
   private onEvents(list: BizEvent[]) {
@@ -321,7 +342,7 @@ class Engine {
       const r = await fetch(this.base + '/api/sync', {
         method: 'POST', cache: 'no-store',
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + this.session.token },
-        body: JSON.stringify({ since: this.lastSeq, chatSince: this.chatSeq, locSince: this.locSince, relAt: this.relAt, usersVer: this.usersVer, events: this.pending.slice(0, 100), chats: this.chatPending.slice(0, 20), signals,
+        body: JSON.stringify({ app: APP_VERSION, since: this.lastSeq, chatSince: this.chatSeq, locSince: this.locSince, relAt: this.relAt, usersVer: this.usersVer, events: this.pending.slice(0, 100), chats: this.chatPending.slice(0, 20), signals,
           vers: this.vers, alive: Date.now() - this.lastAlive > 20_000, full: Date.now() - this.lastFull > 300_000 }),
         signal: AbortSignal.timeout(25_000),
       });
@@ -396,7 +417,7 @@ class Engine {
           localStorage.setItem('novoy.session', JSON.stringify(this.session));
         }
         this.online = new Set(m.online ?? []); this.release = m.release;
-        this.send({ t: 'sync', since: this.lastSeq, chatSince: this.chatSeq });
+        this.send({ t: 'sync', app: APP_VERSION, since: this.lastSeq, chatSince: this.chatSeq });
         for (const e of this.pending) this.send({ t: 'event', e });
         for (const c of this.chatPending) this.send({ t: 'chat', m: c });
         this.loadUsers();
@@ -416,8 +437,9 @@ class Engine {
         break;
       }
       case 'reject':
+        for (const p of this.pending) if (p.id === m.id) this.rejected = [...this.rejected, { e: p, error: m.error, at: Date.now() }].slice(-50);
         this.pending = this.pending.filter(p => p.id !== m.id);
-        this.refreshView(); this.saveSoon();
+        this.refreshView(); this.saveSoon(); this.changed();
         this.toast('Rad etildi: ' + m.error, 'err');
         break;
       case 'chat': this.onChat(m.msgs); break;

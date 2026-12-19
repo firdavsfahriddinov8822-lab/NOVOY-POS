@@ -27,14 +27,14 @@ var getJson = async (k) => {
   return v ? JSON.parse(v) : null;
 };
 async function withLock(key, fn) {
-  const id = Math.random().toString(36).slice(2);
+  const id2 = Math.random().toString(36).slice(2);
   for (let i = 0; i < 60; i++) {
-    if (await cmd("SET", "lock:" + key, id, "NX", "PX", 1e4)) {
+    if (await cmd("SET", "lock:" + key, id2, "NX", "PX", 1e4)) {
       try {
         return await fn();
       } finally {
         const cur = await cmd("GET", "lock:" + key);
-        if (cur === id) await cmd("DEL", "lock:" + key);
+        if (cur === id2) await cmd("DEL", "lock:" + key);
       }
     }
     await new Promise((r) => setTimeout(r, 80 + Math.random() * 120));
@@ -82,11 +82,18 @@ function emptyState() {
     daily: {},
     shopLedger: {},
     reversed: {},
+    moves: {},
+    priceLog: {},
     lastSeq: 0,
     count: 0
   };
 }
-var cloneState = (s) => structuredClone(s);
+function normalize(s) {
+  const d = emptyState(), o = s;
+  for (const k of Object.keys(d)) if (o[k] === void 0 || o[k] === null) o[k] = d[k];
+  return s;
+}
+var cloneState = (s) => normalize(structuredClone(s));
 var add = (m, k, v) => {
   m[k] = Math.round(((m[k] ?? 0) + v) * 1e3) / 1e3;
   if (m[k] === 0) delete m[k];
@@ -100,10 +107,35 @@ function breadCost(s, breadId) {
   if (b.recipe?.length) return Math.round(b.recipe.reduce((a, r) => a + r.qty * (s.materials[r.materialId]?.avgPrice ?? 0), 0));
   return b.cost ?? 0;
 }
+function priceFor(s, shopId, breadId) {
+  return shopId && s.shops[shopId]?.prices?.[breadId] || s.breads[breadId]?.price || 0;
+}
+var PRICE_GRACE = 72 * 36e5;
+function priceOk(s, shopId, breadId, price, now = Date.now()) {
+  if (price === priceFor(s, shopId, breadId)) return true;
+  const recent = (k) => (s.priceLog[k] ?? []).some(([p, until]) => p === price && until > now - PRICE_GRACE);
+  return recent(breadId) || !!shopId && recent(shopId + "|" + breadId);
+}
+var logPrice = (s, k, price, ts) => {
+  s.priceLog[k] = [...s.priceLog[k] ?? [], [price, ts]].slice(-8);
+};
+var holds = (o, now) => now < Date.parse(o.forDate ?? dayKey(o.createdAt)) - TZ + 36 * 36e5;
+function held(s, dir, breadId, courierId, now = Date.now()) {
+  let r = 0;
+  for (const m of Object.values(s.moves)) if (m.status === "wait" && m.dir === dir && now - m.at < 864e5 && (!courierId || m.courierId === courierId)) {
+    for (const i of m.items) if (i.breadId === breadId) r += i.qty;
+  }
+  return r;
+}
+var freeStock = (s, breadId) => (s.stock[breadId] ?? 0) - held(s, "load", breadId);
+var freeCar = (s, courierId, breadId) => (s.courierStock[courierId]?.[breadId] ?? 0) - held(s, "unload", breadId, courierId);
+var byReceiver = (e) => e.dir === "load" === (e.by === e.courierId);
+var canAnswer = (m, a) => m.status === "wait" && a.id !== m.by && (m.dir === "load" ? a.id === m.courierId : a.role === "worker" || a.role === "admin");
+var canAck = (m, a) => m.status === "done" && !!m.self && m.ok === void 0 && a.id !== m.by && (m.dir === "unload" ? a.id === m.courierId : a.role === "worker" || a.role === "admin");
 function reserved(s, breadId) {
   let r = 0;
-  const today = dayKey(Date.now());
-  for (const o of Object.values(s.orders)) if ((o.status === "new" || o.status === "assigned") && !(o.forDate && o.forDate > today)) {
+  const now = Date.now(), today = dayKey(now);
+  for (const o of Object.values(s.orders)) if ((o.status === "new" || o.status === "assigned") && !(o.forDate && o.forDate > today) && holds(o, now)) {
     for (const i of o.items) if (i.breadId === breadId) r += i.qty;
   }
   return r;
@@ -123,8 +155,9 @@ function validate(s, e) {
   const pos = (n) => typeof n === "number" && Number.isFinite(n) && n > 0;
   const nn = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0;
   const neg = s.settings.allowNegative;
-  const bname = (id) => s.breads[id]?.name ?? "Non";
-  const hasStock = (id, q) => neg || (s.stock[id] ?? 0) >= q;
+  const bname = (id2) => s.breads[id2]?.name ?? "Non";
+  const hasStock = (id2, q) => neg || freeStock(s, id2) >= q;
+  const noFlow = () => need2(!s.settings.flow, "Ilovani yangilang: non berishni endi ikki tomon tasdiqlaydi");
   switch (e.type) {
     case "settings.set":
       break;
@@ -138,6 +171,9 @@ function validate(s, e) {
       break;
     case "shop.upsert":
       need2(e.name?.trim(), "Do\u2018kon nomini kiriting");
+      break;
+    case "shop.locate":
+      need2(s.shops[e.shopId], "Do\u2018kon topilmadi");
       break;
     case "material.in":
       need2(s.materials[e.materialId], "Xom ashyo topilmadi");
@@ -157,18 +193,39 @@ function validate(s, e) {
       else need2(e.materialId && (neg || (s.mstock[e.materialId] ?? 0) >= e.qty), "Omborda yetarli emas");
       break;
     case "courier.load":
+      noFlow();
       need2(e.items.length && e.items.every((i) => pos(i.qty)), "Non turi va sonini kiriting");
       for (const i of e.items) need2(hasStock(i.breadId, i.qty), `${bname(i.breadId)}: sexda ${s.stock[i.breadId] ?? 0} ta bor`);
       break;
     case "courier.unload":
+      noFlow();
       need2(e.items.length && e.items.every((i) => pos(i.qty)), "Non turi va sonini kiriting");
       for (const i of e.items) need2((s.courierStock[e.courierId]?.[i.breadId] ?? 0) >= i.qty, `${bname(i.breadId)}: mashinada bunchalik yo\u2018q`);
       break;
+    case "move.offer":
+      need2(!s.moves[e.moveId], "Bu yuk allaqachon yozilgan");
+      need2(e.items.length, "Non turi va sonini kiriting");
+      for (const i of e.items) {
+        need2(s.breads[i.breadId], "Non turi topilmadi");
+        if (e.dir === "load" && !byReceiver(e)) need2(hasStock(i.breadId, i.qty), `${bname(i.breadId)}: sexda ${Math.max(freeStock(s, i.breadId), 0)} ta bor`);
+        if (e.dir === "unload") need2(neg || freeCar(s, e.courierId, i.breadId) >= i.qty, `${bname(i.breadId)}: mashinada bunchalik yo\u2018q`);
+      }
+      break;
+    case "move.answer":
+      need2(s.moves[e.moveId], "Yuk topilmadi yoki bekor qilingan");
+      need2(s.moves[e.moveId].status === "wait", "Bu yuk allaqachon tasdiqlangan");
+      for (const i of e.items) need2(s.breads[i.breadId], "Non turi topilmadi");
+      break;
+    case "move.ack":
+      need2(s.moves[e.moveId]?.self, "Yuk topilmadi");
+      need2(s.moves[e.moveId].ok === void 0, "Javob berilgan");
+      break;
     case "order.create":
       need2(!s.orders[e.orderId], "Buyurtma allaqachon bor");
-      need2(s.shops[e.shopId], "Do\u2018kon topilmadi");
+      need2(s.shops[e.shopId] && !s.shops[e.shopId].archived, "Do\u2018kon topilmadi");
+      for (const i of e.items) need2(s.breads[i.breadId], "Non turi topilmadi");
       need2(e.items.length && e.items.every((i) => pos(i.qty)), "Non sonini kiriting");
-      if (!e.forDate || e.forDate <= dayKey(e.ts)) for (const i of e.items) {
+      if (!e.forDate || e.forDate <= dayKey(Date.now())) for (const i of e.items) {
         const av = available(s, i.breadId);
         need2(av >= i.qty, `${bname(i.breadId)}: faqat ${av} ta qoldi`);
       }
@@ -185,7 +242,8 @@ function validate(s, e) {
       need2(e.items.length || e.returned?.length, "Non sonini kiriting");
       const cs = s.courierStock[e.by] ?? {};
       for (const i of e.items) need2(pos(i.qty) && nn(i.price), "Miqdor noto\u2018g\u2018ri");
-      for (const i of e.items) need2(neg || (cs[i.breadId] ?? 0) + (s.stock[i.breadId] ?? 0) >= i.qty, `${bname(i.breadId)}: mashinada yetarli emas`);
+      for (const i of e.items) need2(neg || (cs[i.breadId] ?? 0) + (e.v === 2 ? 0 : s.stock[i.breadId] ?? 0) >= i.qty, `${bname(i.breadId)}: mashinada yetarli emas`);
+      for (const i of [...e.items, ...e.returned ?? []]) need2(priceOk(s, e.shopId, i.breadId, i.price), `${bname(i.breadId)}: narx ro\u2018yxatdagidan boshqa`);
       need2(nn(e.paid), "To\u2018lov noto\u2018g\u2018ri");
       const owe = (s.shopDebt[e.shopId] ?? 0) + total(e.items) - total(e.returned ?? []);
       need2(e.paid <= Math.max(owe, 0) + 0.5, "To\u2018lov qarzdan ko\u2018p bo\u2018lishi mumkin emas");
@@ -196,6 +254,7 @@ function validate(s, e) {
       for (const i of e.items) {
         need2(pos(i.qty), "Miqdor noto\u2018g\u2018ri");
         need2(hasStock(i.breadId, i.qty), `${bname(i.breadId)}: sexda yetarli emas`);
+        need2(priceOk(s, void 0, i.breadId, i.price), `${bname(i.breadId)}: narx ro\u2018yxatdagidan boshqa`);
       }
       need2(nn(e.paid), "To\u2018lov noto\u2018g\u2018ri");
       if (e.paid < total(e.items) - (e.discount ?? 0)) need2(e.customer?.trim(), "Qarzga yoki qisman sotishda mijoz ismini yozing");
@@ -229,6 +288,13 @@ function money(s, m, v, by) {
   s.money[m] = Math.round((s.money[m] + v) * 100) / 100;
   if (m === "cash") add(s.cashByUser, by, v);
 }
+function shift(s, dir, courierId, items) {
+  const cs = s.courierStock[courierId] ??= {}, k = dir === "load" ? 1 : -1;
+  for (const i of items) {
+    add(s.stock, i.breadId, -k * i.qty);
+    add(cs, i.breadId, k * i.qty);
+  }
+}
 function apply(s, e) {
   if (e.seq && e.seq > s.lastSeq) s.lastSeq = e.seq;
   s.count++;
@@ -241,6 +307,7 @@ function apply(s, e) {
       break;
     case "bread.upsert": {
       const old = s.breads[e.breadId];
+      if (old && old.price !== e.price) logPrice(s, e.breadId, old.price, e.ts);
       s.breads[e.breadId] = { id: e.breadId, name: e.name.trim(), price: e.price, cost: e.cost, minStock: e.minStock ?? old?.minStock ?? 0, color: e.color ?? old?.color ?? "#c47a1e", pieceRate: e.pieceRate ?? old?.pieceRate ?? 0, recipe: e.recipe ?? old?.recipe ?? [], archived: e.archived };
       break;
     }
@@ -251,7 +318,15 @@ function apply(s, e) {
     }
     case "shop.upsert": {
       const old = s.shops[e.shopId];
+      if (old && e.prices) {
+        for (const b of /* @__PURE__ */ new Set([...Object.keys(old.prices), ...Object.keys(e.prices)])) if ((old.prices[b] || 0) !== (e.prices[b] || 0)) logPrice(s, e.shopId + "|" + b, priceFor(s, e.shopId, b), e.ts);
+      }
       s.shops[e.shopId] = { id: e.shopId, name: e.name.trim(), phone: e.phone, address: e.address, lat: e.lat ?? old?.lat, lng: e.lng ?? old?.lng, prices: e.prices ?? old?.prices ?? {}, courierId: e.courierId, archived: e.archived };
+      break;
+    }
+    case "shop.locate": {
+      const x = s.shops[e.shopId];
+      if (x) s.shops[e.shopId] = { ...x, lat: e.lat, lng: e.lng };
       break;
     }
     case "material.in": {
@@ -295,6 +370,28 @@ function apply(s, e) {
       }
       break;
     }
+    case "move.offer": {
+      for (const [k, m] of Object.entries(s.moves)) if (e.ts - m.at > 7 * 864e5) delete s.moves[k];
+      const self = byReceiver(e);
+      s.moves[e.moveId] = { id: e.moveId, ev: e.id, dir: e.dir, courierId: e.courierId, items: e.items, by: e.by, at: e.ts, status: self ? "done" : "wait", ...self ? { self, got: e.items, gotBy: e.by } : {} };
+      if (self) shift(s, e.dir, e.courierId, e.items);
+      break;
+    }
+    case "move.answer": {
+      const m = s.moves[e.moveId];
+      if (!m || m.status !== "wait") break;
+      m.status = e.dup ? "dup" : "done";
+      m.gotBy = e.by;
+      if (e.dup) break;
+      m.got = e.items;
+      shift(s, m.dir, m.courierId, e.items);
+      break;
+    }
+    case "move.ack": {
+      const m = s.moves[e.moveId];
+      if (m) m.ok = e.ok;
+      break;
+    }
     case "order.create":
       s.orders[e.orderId] = { id: e.orderId, shopId: e.shopId, items: e.items, note: e.note, forDate: e.forDate, status: "new", createdAt: e.ts, by: e.by, courierId: s.shops[e.shopId]?.courierId };
       break;
@@ -314,7 +411,7 @@ function apply(s, e) {
     case "delivery.complete": {
       const cs = s.courierStock[e.by] ??= {};
       for (const i of e.items) {
-        const fromCar = Math.min(Math.max(cs[i.breadId] ?? 0, 0), i.qty);
+        const fromCar = e.v === 2 ? i.qty : Math.min(Math.max(cs[i.breadId] ?? 0, 0), i.qty);
         if (fromCar) add(cs, i.breadId, -fromCar);
         if (i.qty - fromCar) add(s.stock, i.breadId, -(i.qty - fromCar));
       }
@@ -397,12 +494,12 @@ function reduce(events, base) {
   for (const e of events) apply(s, e);
   return s;
 }
-var ALL = ["settings.set", "bread.upsert", "material.upsert", "shop.upsert", "material.in", "bake.add", "stock.out", "courier.load", "courier.unload", "order.create", "order.assign", "order.cancel", "delivery.complete", "sale.create", "cash.move", "debt.pay", "salary.pay", "cash.handover", "shift.close", "reverse"];
+var ALL = ["shop.locate", "settings.set", "bread.upsert", "material.upsert", "shop.upsert", "material.in", "bake.add", "stock.out", "courier.load", "courier.unload", "move.offer", "move.answer", "move.ack", "order.create", "order.assign", "order.cancel", "delivery.complete", "sale.create", "cash.move", "debt.pay", "salary.pay", "cash.handover", "shift.close", "reverse"];
 var CAN = {
   root: [],
   admin: ALL,
-  worker: ["material.in", "bake.add", "stock.out", "courier.load", "courier.unload", "order.create", "order.assign", "sale.create", "cash.move", "debt.pay", "shift.close"],
-  courier: ["courier.load", "courier.unload", "delivery.complete", "debt.pay", "cash.move", "shift.close"],
+  worker: ["reverse", "move.offer", "move.answer", "move.ack", "material.in", "bake.add", "stock.out", "courier.load", "courier.unload", "order.create", "order.assign", "sale.create", "cash.move", "debt.pay", "shift.close"],
+  courier: ["shop.locate", "reverse", "move.offer", "move.answer", "move.ack", "courier.load", "courier.unload", "delivery.complete", "debt.pay", "cash.move", "shift.close"],
   market: ["order.create", "order.cancel"]
 };
 var myShops = (a) => a.shopIds?.length ? a.shopIds : a.shopId ? [a.shopId] : [];
@@ -417,9 +514,61 @@ function authorize(a, e, s) {
       if (!o || !mine.includes(o.shopId) || o.status !== "new") return "Bekor qilib bo\u2018lmaydi";
     }
   }
-  if (a.role === "courier" && (e.type === "courier.load" || e.type === "courier.unload") && e.courierId !== a.id) return "Faqat o\u2018z mashinangiz";
+  if (a.role === "courier" && (e.type === "courier.load" || e.type === "courier.unload" || e.type === "move.offer") && e.courierId !== a.id) return "Faqat o\u2018z mashinangiz";
+  if (e.type === "shop.locate" && a.role === "courier" && s.shops[e.shopId]?.lat) return "Do\u2018kon joyini faqat egasi o\u2018zgartiradi";
+  if (e.type === "move.answer") {
+    const m = s.moves[e.moveId];
+    if (m?.status === "wait" && !canAnswer(m, a)) return "Yukni faqat oluvchi tasdiqlaydi";
+  }
+  if (e.type === "move.ack") {
+    const m = s.moves[e.moveId];
+    if (m && m.ok === void 0 && !canAck(m, a)) return "Ruxsat yo\u2018q";
+  }
+  if (e.type === "reverse" && a.role !== "admin") {
+    for (const m of Object.values(s.moves)) if (m.ev === e.eventId && (m.self ? m.ok !== void 0 : m.status !== "wait")) return "Ikkinchi tomon javob bergan. Bekor qilishni egasidan so\u2018rang";
+  }
   if (a.role === "courier" && e.type === "debt.pay" && e.target !== "shop") return "Ruxsat yo\u2018q";
+  if (a.role === "worker" && e.type === "debt.pay" && e.target === "supplier") return "Yetkazib beruvchiga faqat egasi to\u2018laydi";
   return null;
+}
+var UNDO_MS = 12e4;
+function canReverse(a, e, target, now, sameBatch = false) {
+  if (a.role === "admin") return now - target.ts > 7 * 864e5 ? "7 kundan eski yozuvni bekor qilib bo\u2018lmaydi" : null;
+  if (target.by !== a.id) return "Faqat o\u2018z yozuvingizni bekor qila olasiz";
+  if (e.ts < target.ts || e.ts - target.ts > UNDO_MS || !sameBatch && now - target.ts > UNDO_MS + 6e4) return "2 daqiqa o\u2018tdi. Bekor qilishni egasidan so\u2018rang";
+  return null;
+}
+var bare = (b) => ({ ...b, cost: void 0, recipe: [], pieceRate: 0 });
+function viewFor(a, e, s) {
+  if (!visibleTo(a, e, s)) return null;
+  if (a.role === "courier" && e.type === "salary.pay" && e.userId !== a.id) return null;
+  if (a.role === "market" && e.type === "delivery.complete") {
+    const { at: _a, how: _h, nogps: _n, ...rest } = e;
+    return rest;
+  }
+  if ((a.role === "market" || a.role === "courier") && e.type === "bread.upsert") {
+    const { cost: _c, recipe: _r, pieceRate: _p, ...rest } = e;
+    return rest;
+  }
+  return e;
+}
+function sanitize(s, a) {
+  if (a.role === "courier") {
+    const own = (m) => m[a.id] ? { [a.id]: m[a.id] } : {};
+    return { ...s, breads: Object.fromEntries(Object.entries(s.breads).map(([k, b]) => [k, bare(b)])), salaryEarned: own(s.salaryEarned), salaryPaid: own(s.salaryPaid) };
+  }
+  if (a.role !== "market") return s;
+  const mine = myShops(a), o = emptyState();
+  o.settings = { ...o.settings, name: s.settings.name, phone: s.settings.phone };
+  o.breads = Object.fromEntries(Object.entries(s.breads).map(([k, b]) => [k, bare(b)]));
+  for (const id2 of mine) {
+    if (s.shops[id2]) o.shops[id2] = s.shops[id2];
+    if (s.shopDebt[id2]) o.shopDebt[id2] = s.shopDebt[id2];
+    if (s.shopLedger[id2]) o.shopLedger[id2] = s.shopLedger[id2];
+  }
+  o.orders = Object.fromEntries(Object.entries(s.orders).filter(([, x]) => mine.includes(x.shopId)));
+  o.lastSeq = s.lastSeq;
+  return o;
 }
 function visibleTo(a, e, s) {
   if (a.role !== "market") return true;
@@ -429,6 +578,7 @@ function visibleTo(a, e, s) {
     case "settings.set":
       return true;
     case "shop.upsert":
+    case "shop.locate":
       return mine.includes(e.shopId);
     case "order.create":
     case "delivery.complete":
@@ -441,6 +591,161 @@ function visibleTo(a, e, s) {
     default:
       return false;
   }
+}
+
+// shared/guard.ts
+var MAX = 1e10;
+var MAX_QTY = 1e5;
+var SPEC = {
+  "settings.set": { settings: "settings" },
+  "bread.upsert": { breadId: "id", name: "str", price: "n0", "cost?": "n0", "minStock?": "n0", "color?": "color", "pieceRate?": "n0", "recipe?": "mats", "archived?": "bool" },
+  "material.upsert": { materialId: "id", name: "str", unit: "str", "minStock?": "n0", "archived?": "bool" },
+  "shop.upsert": { shopId: "id", name: "str", "phone?": "str", "address?": "str", "lat?": "lat", "lng?": "lng", "prices?": "prices", "courierId?": "id", "archived?": "bool" },
+  "material.in": { materialId: "id", qty: "pos", total: "n0", paid: "n0", method: "method", "supplier?": "str" },
+  "bake.add": { breadId: "id", qty: "int", "materials?": "mats", "bakerId?": "id" },
+  "stock.out": { "breadId?": "id", "materialId?": "id", qty: "pos", reason: "str" },
+  "courier.load": { courierId: "id", items: "qty" },
+  "courier.unload": { courierId: "id", items: "qty" },
+  "shop.locate": { shopId: "id", lat: "lat", lng: "lng" },
+  "move.offer": { moveId: "id", dir: ["load", "unload"], courierId: "id", items: "qty" },
+  "move.answer": { moveId: "id", items: "qty0", "dup?": "bool" },
+  "move.ack": { moveId: "id", ok: "bool" },
+  "order.create": { orderId: "id", shopId: "id", items: "qty", "note?": "str", "forDate?": "date" },
+  "order.assign": { orderId: "id", courierId: "id" },
+  "order.cancel": { orderId: "id", "reason?": "str" },
+  "delivery.complete": { shopId: "id", "orderId?": "id", items: "lines0", "returned?": "lines0", paid: "n0", method: "method", "note?": "str", "nogps?": "bool", "v?": "n0", "at?": "at", "how?": ["auto", "manual"] },
+  "sale.create": { items: "lines", paid: "n0", method: "method", "customer?": "str", "discount?": "n0" },
+  "cash.move": { dir: ["in", "out"], amount: "pos", category: "str", method: "method", "note?": "str" },
+  "debt.pay": { target: ["shop", "customer", "supplier"], key: "str", amount: "pos", method: "method", "note?": "str" },
+  "cash.handover": { from: "id", amount: "pos" },
+  "salary.pay": { userId: "id", amount: "pos", "note?": "str" },
+  "shift.close": { expected: "num", counted: "n0", "note?": "str" },
+  "reverse": { eventId: "id", reason: "str" }
+};
+var FORBIDDEN = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype", "toString", "valueOf", "hasOwnProperty"]);
+var bad = (f) => {
+  throw new BizError(`Noto\u2018g\u2018ri yozuv (${f})`);
+};
+var fin = (v, f) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= MAX ? v : bad(f);
+var str = (v, f) => typeof v === "string" && v.length <= 200 && !FORBIDDEN.has(v.trim()) ? v : bad(f);
+var id = (v, f) => typeof v === "string" && /^[\w.:-]{1,80}$/.test(v) && !FORBIDDEN.has(v) ? v : bad(f);
+var obj = (v, f) => v && typeof v === "object" && !Array.isArray(v) ? v : bad(f);
+var arr = (v, f, max = 30) => Array.isArray(v) && v.length <= max ? v : bad(f);
+var whole = (v, f) => {
+  const n = fin(v, f);
+  return Number.isInteger(n) && n > 0 && n <= MAX_QTY ? n : bad("Non soni");
+};
+function val(k, v, f) {
+  if (typeof k !== "string") return k.includes(v) ? v : bad(f);
+  switch (k) {
+    case "id":
+      return id(v, f);
+    case "str":
+      return str(v, f);
+    case "num":
+      return fin(v, f);
+    case "n0":
+      return fin(v, f) >= 0 ? v : bad(f);
+    case "pos":
+      return fin(v, f) > 0 ? v : bad(f);
+    case "int":
+      return whole(v, f);
+    case "bool":
+      return typeof v === "boolean" ? v : bad(f);
+    case "date":
+      return typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : bad(f);
+    case "lat":
+      return Math.abs(fin(v, f)) <= 90 ? v : bad(f);
+    case "lng":
+      return Math.abs(fin(v, f)) <= 180 ? v : bad(f);
+    case "method":
+      return ["cash", "card", "click", "payme", "debt"].includes(v) ? v : bad(f);
+    case "at": {
+      const o = obj(v, f);
+      return { lat: val("lat", o.lat, f), lng: val("lng", o.lng, f), ...o.acc === void 0 ? {} : { acc: val("n0", o.acc, f) } };
+    }
+    case "color":
+      return typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v) ? v : bad(f);
+    case "qty":
+    case "qty0": {
+      const m = /* @__PURE__ */ new Map();
+      for (const x of arr(v, f)) {
+        const o = obj(x, f);
+        const b = id(o.breadId, f);
+        m.set(b, (m.get(b) ?? 0) + whole(o.qty, f));
+      }
+      if (k === "qty" && !m.size) throw new BizError("Non sonini kiriting");
+      return [...m].map(([breadId, qty2]) => ({ breadId, qty: qty2 }));
+    }
+    case "lines":
+    case "lines0": {
+      const m = /* @__PURE__ */ new Map();
+      for (const x of arr(v, f)) {
+        const o = obj(x, f);
+        const breadId = id(o.breadId, f), qty2 = whole(o.qty, f), price = val("n0", o.price, f);
+        const key = breadId + "|" + price, p = m.get(key);
+        if (p) p.qty += qty2;
+        else m.set(key, { breadId, qty: qty2, price });
+      }
+      if (k === "lines" && !m.size) throw new BizError("Savat bo\u2018sh");
+      return [...m.values()];
+    }
+    case "mats":
+      return arr(v, f, 60).map((x) => {
+        const o = obj(x, f);
+        return { materialId: id(o.materialId, f), qty: val("n0", o.qty, f) };
+      });
+    case "prices": {
+      const o = obj(v, f), r = {};
+      const ks = Object.keys(o);
+      if (ks.length > 300) bad(f);
+      for (const b of ks) r[id(b, f)] = val("n0", o[b], f);
+      return r;
+    }
+    case "settings": {
+      const o = obj(v, f), r = {};
+      const s = { name: "str", phone: "str", address: "str", lat: "lat", lng: "lng", allowNegative: "bool", vehicle: "str", capacity: "n0", receiptFooter: "str", flow: "bool" };
+      for (const n of Object.keys(s)) if (o[n] !== void 0 && o[n] !== null) r[n] = val(s[n], o[n], n);
+      return r;
+    }
+  }
+  return bad(f);
+}
+function cleanEvent(raw) {
+  const o = obj(raw, "yozuv");
+  const type = o.type;
+  if (typeof type !== "string" || !Object.hasOwn(SPEC, type)) bad("tur");
+  const e = { type, id: id(o.id, "id"), ts: o.ts, by: id(o.by, "by") };
+  if (typeof o.ts !== "number" || !Number.isFinite(o.ts) || o.ts < 0) bad("vaqt");
+  for (const [n, k] of Object.entries(SPEC[type])) {
+    const opt = n.endsWith("?"), f = opt ? n.slice(0, -1) : n, v = o[f];
+    if (v === void 0 || v === null) {
+      if (!opt) bad(f);
+      continue;
+    }
+    e[f] = val(k, v, f);
+  }
+  const x = e;
+  if (x.type === "sale.create" && (x.discount ?? 0) > x.items.reduce((a, i) => a + i.qty * i.price, 0)) throw new BizError("Chegirma summadan katta");
+  if (x.type === "material.in" && x.paid > x.total) throw new BizError("To\u2018langan summa narxdan oshmasin");
+  return x;
+}
+var H = 36e5;
+var ORDER_CAP_NEW = 200;
+var ORDER_OPEN = 3;
+var ORDER_DAY = 20;
+var ORDER_AHEAD = 7;
+var orderCap = (s, shopId) => (s.shopLedger[shopId] ?? []).filter((r) => r.debit > 0).length >= 3 ? Math.max(s.settings.capacity || 600, ORDER_CAP_NEW) : ORDER_CAP_NEW;
+function orderLimit(e, s, now = Date.now()) {
+  if (e.type !== "order.create") return null;
+  if (now - e.ts > 12 * H) return "Zakaz eskirgan, qaytadan yuboring";
+  const all = Object.values(s.orders);
+  const cap = orderCap(s, e.shopId), n = e.items.reduce((a, i) => a + i.qty, 0);
+  if (n > cap) return `Bitta zakazda ${cap} tagacha non. Ko\u2018proq kerak bo\u2018lsa, novvoyxonaga qo\u2018ng\u2018iroq qiling`;
+  if (all.filter((o) => o.shopId === e.shopId && (o.status === "new" || o.status === "assigned")).length >= ORDER_OPEN) return `Sizda ${ORDER_OPEN} ta ochiq zakaz bor. Avval ular yetib kelsin`;
+  if (all.filter((o) => o.by === e.by && o.createdAt > now - 24 * H).length >= ORDER_DAY) return "Bugun juda ko\u2018p zakaz berildi";
+  if (e.forDate && (e.forDate > dayKey(now + ORDER_AHEAD * 24 * H) || e.forDate < dayKey(now - 24 * H))) return `Zakaz ${ORDER_AHEAD} kun oldingacha beriladi`;
+  return null;
 }
 
 // shared/billing.ts
@@ -472,7 +777,7 @@ function payExtend(t, months, now = Date.now()) {
 // package.json
 var package_default = {
   name: "novoy-pos",
-  version: "3.0.0",
+  version: "3.3.0",
   private: true,
   type: "module",
   scripts: {
@@ -489,6 +794,7 @@ var package_default = {
     node: ">=22.18"
   },
   dependencies: {
+    "@upstash/redis": "^1.41.1",
     ws: "^8.23.2"
   },
   devDependencies: {
@@ -517,6 +823,10 @@ var package_default = {
     tailwindcss: "^4.3.5",
     typescript: "^5.9.3",
     vite: "^6.4.6"
+  },
+  allowScripts: {
+    "esbuild@0.28.2": true,
+    "esbuild@0.25.12": true
   }
 };
 
@@ -532,7 +842,7 @@ var HttpError = class extends Error {
     this.code = code;
   }
 };
-var bad = (m) => new HttpError(400, m);
+var bad2 = (m) => new HttpError(400, m);
 var rid = (n = 16) => {
   const a = "abcdefghijkmnopqrstuvwxyz23456789";
   let s = "";
@@ -553,7 +863,7 @@ var normPhone = (raw) => {
   return d.length === 9 ? "998" + d : d;
 };
 var validPhone = (p) => /^998\d{9}$/.test(p);
-var pub = (u) => ({ id: u.id, phone: u.phone, name: u.name, role: u.role, tenantId: u.tenantId, active: u.active, avatar: u.avatar, shopId: u.shopId, shopIds: u.role === "market" ? myShops(u) : void 0, createdAt: u.createdAt });
+var pub = (u) => ({ id: u.id, phone: u.phone, name: u.name, role: u.role, tenantId: u.tenantId, active: u.active, avatar: u.avatar?.startsWith("/") ? ORIGIN + u.avatar : u.avatar, shopId: u.shopId, shopIds: u.role === "market" ? myShops(u) : void 0, createdAt: u.createdAt });
 var actorOf = (u) => ({ id: u.id, role: u.role, shopId: u.shopId, shopIds: u.shopIds });
 var newCode = () => {
   const a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -577,6 +887,7 @@ async function loadMain() {
     });
   }
   const L = (process.env.MEGAROOT_LOGIN ?? "").trim().toLowerCase(), P = process.env.MEGAROOT_PASSWORD ?? "";
+  let rootChanged = "";
   if (L && P) {
     const sig = createHash("sha256").update(L + "\n" + P + "\n" + (process.env.MEGAROOT_PHONE ?? "")).digest("hex");
     if (m.rootEnv !== sig) {
@@ -597,10 +908,30 @@ async function loadMain() {
         fresh.rootEnv = sig;
         await cmd("SET", "main", JSON.stringify(fresh));
         Object.assign(m, fresh);
+        rootChanged = r.id;
       });
     }
   }
+  if (rootChanged) await dropSessions(rootChanged);
+  if (m.users.some((u) => u.avatar?.startsWith("data:"))) await withLock("main", async () => {
+    const f = await getJson("main") ?? m;
+    for (const u of f.users) if (u.avatar?.startsWith("data:")) u.avatar = await putAvatar(u.avatar);
+    await cmd("SET", "main", JSON.stringify(f));
+    m.users = f.users;
+  });
   return m;
+}
+var AV = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/;
+async function putAvatar(v, old) {
+  if (old?.startsWith("/api/avatar/")) {
+    if (v === old || typeof v === "string" && v.endsWith(old)) return old;
+    await cmd("DEL", "av:" + old.slice(12));
+  }
+  if (!v) return void 0;
+  if (typeof v !== "string" || v.length > 3e5 || !AV.test(v)) return void 0;
+  const k = rid(20);
+  await cmd("SET", "av:" + k, v);
+  return "/api/avatar/" + k;
 }
 async function saveMain(fn) {
   return withLock("main", async () => {
@@ -610,6 +941,7 @@ async function saveMain(fn) {
     return m;
   });
 }
+var ORIGIN = "";
 var REQ = null;
 function clientInfo(req) {
   const h = (k) => req?.headers.get(k) ?? "";
@@ -656,8 +988,8 @@ function loginPayload(m, u, token, impersonated = false) {
   const t = m.tenants.find((x) => x.id === u.tenantId);
   return { token, user: pub(u), tenant: t ? { id: t.id, name: t.name, tariff: t.tariff } : null, billing: t ? billing(t) : null, impersonated };
 }
-var findByLogin = (m, id) => {
-  const raw = String(id ?? "").trim().toLowerCase();
+var findByLogin = (m, id2) => {
+  const raw = String(id2 ?? "").trim().toLowerCase();
   const p = normPhone(raw);
   return m.users.find((u) => validPhone(p) && u.phone === p || u.login && u.login === raw);
 };
@@ -691,25 +1023,12 @@ var chatTenant = (m, chat) => {
   const [k, a] = chat.split(":");
   return k === "team" || k === "support" ? a : m.users.find((u) => u.id === a)?.tenantId ?? null;
 };
-function sanitize(s, a) {
-  if (a.role !== "market") return s;
-  const mine = myShops(a);
-  const o = emptyState();
-  o.settings = { ...o.settings, name: s.settings.name, phone: s.settings.phone };
-  o.breads = Object.fromEntries(Object.entries(s.breads).map(([k, b]) => [k, { ...b, cost: void 0, recipe: [], pieceRate: 0 }]));
-  for (const id of mine) {
-    if (s.shops[id]) o.shops[id] = s.shops[id];
-    if (s.shopDebt[id]) o.shopDebt[id] = s.shopDebt[id];
-    if (s.shopLedger[id]) o.shopLedger[id] = s.shopLedger[id];
-  }
-  o.orders = Object.fromEntries(Object.entries(s.orders).filter(([, x]) => mine.includes(x.shopId)));
-  o.lastSeq = s.lastSeq;
-  return o;
-}
 async function loadState(tid) {
   const [st, bs] = await pipe([["GET", `t:${tid}:state`], ["GET", `t:${tid}:base`]]);
   const base = bs ? JSON.parse(bs) : { s: emptyState(), seq: 0 };
   let cur = st ? JSON.parse(st) : { s: base.s, seq: base.seq };
+  normalize(base.s);
+  normalize(cur.s);
   const extra = (await cmd("ZRANGEBYSCORE", `t:${tid}:ev`, `(${cur.seq}`, "+inf")).map((x) => JSON.parse(x));
   if (extra.length) {
     if (extra.some((e) => e.type === "reverse")) {
@@ -734,31 +1053,35 @@ async function writeEvents(m, u, sess, list, system = false) {
     const known = await pipe(list.map((e) => ["HGET", `t:${tid}:ids`, String(e?.id)]));
     const writes = [];
     let needFull = false;
+    const batch = /* @__PURE__ */ new Map();
     for (let i = 0; i < list.length; i++) {
       const raw = list[i];
-      if (known[i]) continue;
-      const e = { ...raw, by: u.id };
-      delete e.seq;
-      if (typeof e.id !== "string" || !e.id || typeof e.type !== "string") {
-        out.push({ t: "reject", id: raw?.id, error: "Noto\u2018g\u2018ri yozuv" });
+      if (known[i] || batch.has(String(raw?.id))) continue;
+      let e;
+      try {
+        e = cleanEvent({ ...raw, by: u.id });
+      } catch (x) {
+        out.push({ t: "reject", id: raw?.id, error: x.message });
         continue;
       }
       const now = Date.now();
-      if (!Number.isFinite(e.ts) || e.ts > now + 5 * 6e4) e.ts = now;
-      const err = system ? null : authorize(actorOf(u), e, cur.s);
+      if (e.ts > now + 5 * 6e4) e.ts = now;
+      const err = system ? null : authorize(actorOf(u), e, cur.s) ?? (u.role === "market" ? orderLimit(e, cur.s, now) : null);
       if (err) {
         out.push({ t: "reject", id: e.id, error: err });
         continue;
       }
       if (e.type === "reverse") {
         const ts = await cmd("HGET", `t:${tid}:ids`, e.eventId);
-        const target = ts ? (await cmd("ZRANGEBYSCORE", `t:${tid}:ev`, ts, ts)).map((x) => JSON.parse(x))[0] : null;
+        const same = batch.get(e.eventId);
+        const target = same ?? (ts ? (await cmd("ZRANGEBYSCORE", `t:${tid}:ev`, ts, ts)).map((x) => JSON.parse(x))[0] : null);
         if (!target || target.type === "reverse") {
           out.push({ t: "reject", id: e.id, error: "Bu yozuvni bekor qilib bo\u2018lmaydi" });
           continue;
         }
-        if (now - target.ts > 7 * DAY) {
-          out.push({ t: "reject", id: e.id, error: "7 kundan eski yozuvni bekor qilib bo\u2018lmaydi" });
+        const no = canReverse(actorOf(u), e, target, now, !!same);
+        if (no) {
+          out.push({ t: "reject", id: e.id, error: no });
           continue;
         }
       }
@@ -766,13 +1089,16 @@ async function writeEvents(m, u, sess, list, system = false) {
         validate(cur.s, e);
       } catch (x) {
         const offline = now - e.ts > 6e4;
-        const factual = !["order.create", "order.assign", "order.cancel", "reverse", "bread.upsert", "material.upsert", "shop.upsert"].includes(e.type);
+        const factual = !["shop.locate", "move.answer", "move.ack", "order.create", "order.assign", "order.cancel", "reverse", "bread.upsert", "material.upsert", "shop.upsert"].includes(e.type);
         if (!(x instanceof BizError) || !(offline && factual)) {
           out.push({ t: "reject", id: e.id, error: x.message });
           continue;
         }
+        e.late = x.message;
       }
+      if (!e.late && now - e.ts > 72 * 36e5) e.late = "72 soatdan keyin yuborilgan";
       e.seq = ++cur.seq;
+      batch.set(e.id, e);
       if (e.type === "reverse") needFull = true;
       else apply(cur.s, e);
       writes.push(["ZADD", `t:${tid}:ev`, e.seq, JSON.stringify(e)], ["HSET", `t:${tid}:ids`, e.id, e.seq]);
@@ -795,6 +1121,12 @@ async function writeEvents(m, u, sess, list, system = false) {
     }
   });
   return out;
+}
+async function cancelOrders(m, u) {
+  if (u.role !== "market" || !u.tenantId) return;
+  const { s } = await loadState(u.tenantId);
+  const list = Object.values(s.orders).filter((o) => o.by === u.id && (o.status === "new" || o.status === "assigned")).map((o) => ({ type: "order.cancel", orderId: o.id, reason: "Akkaunt yopildi", id: "ban_" + rid(12), ts: Date.now(), by: u.id }));
+  if (list.length) await writeEvents(m, u, null, list, true);
 }
 async function quickSync(req) {
   const h = req.headers.get("authorization") ?? "";
@@ -846,7 +1178,7 @@ async function sync(req, m) {
       continue;
     }
     const seq = await cmd("INCR", `t:${ctid}:chatseq`);
-    const msg = { id: String(c.id || rid()), chat: c.chat, from: u.id, ts: now, text: c.text?.slice(0, 4e3), image: c.image, audio: c.audio, audioSec: c.audioSec, seq };
+    const msg = { id: String(c.id || rid()), chat: c.chat, from: u.id, ts: now, text: typeof c.text === "string" ? c.text.slice(0, 4e3) : void 0, image: /^data:image\//.test(String(c.image)) ? String(c.image) : void 0, audio: /^data:audio\//.test(String(c.audio)) ? String(c.audio) : void 0, audioSec: c.audioSec, seq };
     const w = [["ZADD", `t:${ctid}:chat`, seq, JSON.stringify(msg)], ["HSET", `t:${ctid}:chatids`, msg.id, seq], ["ZREMRANGEBYRANK", `t:${ctid}:chat`, 0, -3001]];
     w.push(["INCR", `ver:${ctid}`]);
     if (c.chat.startsWith("support:")) w.push(["ZADD", "support", now, JSON.stringify(msg)], ["ZREMRANGEBYRANK", "support", 0, -3001], ["INCR", "ver:support"]);
@@ -855,9 +1187,9 @@ async function sync(req, m) {
   const seenAll = await cmd("HGETALL", "seen");
   const seen = {};
   for (let i = 0; seenAll && i < seenAll.length; i += 2) seen[seenAll[i]] = Number(seenAll[i + 1]);
-  const isOn = (id) => now - (seen[id] ?? 0) < ONLINE_MS;
+  const isOn = (id2) => now - (seen[id2] ?? 0) < ONLINE_MS;
   const outW = [];
-  const toBox = (id, msg) => outW.push(["RPUSH", "box:" + id, JSON.stringify(msg)], ["EXPIRE", "box:" + id, 120]);
+  const toBox = (id2, msg) => outW.push(["RPUSH", "box:" + id2, JSON.stringify(msg)], ["EXPIRE", "box:" + id2, 120]);
   for (const g of (b.signals ?? []).slice(0, 100)) {
     if (g?.t === "loc" && u.role === "courier" && tid && Number.isFinite(+g.lat) && Number.isFinite(+g.lng)) outW.push(["HSET", `t:${tid}:locs`, u.id, JSON.stringify({ lat: +g.lat, lng: +g.lng, acc: +g.acc || void 0, speed: +g.speed || void 0, ts: now })], ["INCR", `lver:${tid}`]);
     else if (g?.t === "call") {
@@ -878,6 +1210,7 @@ async function sync(req, m) {
       if (to) toBox(to, { t: "rpcResult", id: g.id, result: g.result, error: g.error });
     }
   }
+  if (typeof b.app === "string" && /^[\d.]{1,12}$/.test(b.app)) outW.push(["HSET", "appv", u.id, b.app]);
   outW.push(["HSET", "seen", u.id, now], ["LRANGE", "box:" + u.id, 0, -1], ["DEL", "box:" + u.id]);
   const res = await pipe(outW);
   for (const x of res[res.length - 2] ?? []) msgs.push(JSON.parse(x));
@@ -892,10 +1225,10 @@ async function sync(req, m) {
     if (since < cur.baseSeq || since > cur.seq) {
       const base = await getJson(`t:${tid}:base`) ?? { s: emptyState(), seq: 0 };
       const tail = (await cmd("ZRANGEBYSCORE", `t:${tid}:ev`, `(${base.seq}`, "+inf")).map((x) => JSON.parse(x));
-      msgs.push({ t: "snapshot", base: sanitize(base.s, a), baseSeq: base.seq, events: tail.filter((e) => visibleTo(a, e, cur.s)) });
+      msgs.push({ t: "snapshot", base: sanitize(base.s, a), baseSeq: base.seq, events: tail.map((e) => viewFor(a, e, cur.s)).filter(Boolean) });
     } else if (since < cur.seq) {
       const ev = (await cmd("ZRANGEBYSCORE", `t:${tid}:ev`, `(${since}`, "+inf")).map((x) => JSON.parse(x));
-      msgs.push({ t: "events", events: ev.filter((e) => visibleTo(a, e, cur.s)), upTo: cur.seq });
+      msgs.push({ t: "events", events: ev.map((e) => viewFor(a, e, cur.s)).filter(Boolean), upTo: cur.seq });
     }
     const ch = (await cmd("ZRANGEBYSCORE", `t:${tid}:chat`, `(${Number(b.chatSince) || 0}`, "+inf")).map((x) => JSON.parse(x));
     const mine = ch.filter((x) => chatMembers(m, x.chat).includes(u.id));
@@ -903,7 +1236,7 @@ async function sync(req, m) {
     if (ch.length) msgs.push({ t: "chatCursor", seq: ch.at(-1).seq });
     if (u.role === "market") {
       const avail = {};
-      for (const id of Object.keys(cur.s.breads)) avail[id] = available(cur.s, id);
+      for (const id2 of Object.keys(cur.s.breads)) avail[id2] = available(cur.s, id2);
       msgs.push({ t: "avail", avail });
     }
     const locs = await cmd("HGETALL", `t:${tid}:locs`);
@@ -922,11 +1255,14 @@ async function sync(req, m) {
   if (b.usersVer !== m.usersVer) msgs.push({ t: "users", usersVer: m.usersVer });
   return json(200, { msgs, vers: await readVers(tid), serverTime: now, user: pub(u), tenant: t ? { id: t.id, name: t.name, tariff: t.tariff } : null, impersonated: !!s.impersonatedBy });
 }
+var LOGIN_WINDOW = 900;
+var hit = async (key, sec) => (await pipe([["SET", key, 0, "EX", sec, "NX"], ["INCR", key]]))[1];
 var loginKey = (req, phone) => "lt:" + (req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(",")[0] || "?").trim() + "|" + String(phone).trim().toLowerCase();
 async function handle(req) {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   REQ = req;
   const url = new URL(req.url);
+  ORIGIN = url.origin;
   const p = url.pathname.replace(/\/+$/, "") || "/";
   const M = req.method;
   try {
@@ -935,6 +1271,12 @@ async function handle(req) {
     if (p === "/api/sync" && M === "POST") {
       const q = await quickSync(req);
       if (q) return q;
+    }
+    const av = p.match(/^\/api\/avatar\/([a-z0-9]{10,40})$/);
+    if (av) {
+      const d = String(await cmd("GET", "av:" + av[1]) ?? "").match(AV);
+      if (!d) throw new HttpError(404, "Topilmadi");
+      return new Response(Buffer.from(d[2], "base64"), { headers: { "content-type": "image/" + d[1], "x-content-type-options": "nosniff", ...CORS, "cache-control": "public, max-age=31536000, immutable" } });
     }
     const m = await loadMain();
     let x;
@@ -956,15 +1298,15 @@ async function handle(req) {
     if (p === "/api/sync" && M === "POST") return await sync(req, m);
     if (p === "/api/login" && M === "POST") {
       const b = await req.json().catch(() => ({}));
-      const key = loginKey(req, b.phone);
-      const tries = Number(await cmd("GET", key)) || 0;
-      if (tries >= 5) {
+      const u2 = findByLogin(m, b.phone);
+      const key = loginKey(req, u2?.id ?? normPhone(b.phone).slice(0, 40));
+      const tries = await hit(key, LOGIN_WINDOW);
+      if (tries > 5) {
         const ttl = Number(await cmd("TTL", key));
         throw new HttpError(429, `Ko\u2018p urinish. ${Math.max(ttl, 1)} soniyadan so\u2018ng qayta urinib ko\u2018ring.`);
       }
-      const u2 = findByLogin(m, b.phone);
       if (!u2 || !checkPass(String(b.password ?? ""), u2.pass)) {
-        const n = (await pipe([["INCR", key], ["EXPIRE", key, 60]]))[0];
+        const n = tries;
         await audit(u2?.id ?? "-", "login.fail", `${String(b.phone).slice(0, 40)}${u2 ? "" : " (topilmadi)"}`, u2?.tenantId ?? void 0);
         const left = 5 - n;
         throw new HttpError(401, (u2 ? "Parol noto\u2018g\u2018ri" : "Bunday telefon raqam yoki login topilmadi") + (left > 0 ? ` (yana ${left} ta urinish)` : ""));
@@ -979,20 +1321,20 @@ async function handle(req) {
     if (p === "/api/register-shop" && M === "POST") {
       const b = await req.json().catch(() => ({}));
       const ipKey = "rs:" + clientInfo(req).ip;
-      const n = (await pipe([["INCR", ipKey], ["EXPIRE", ipKey, 3600]]))[0];
+      const n = await hit(ipKey, 3600);
       if (n > 10) throw new HttpError(429, "Juda ko\u2018p urinish. Birozdan so\u2018ng qayta urinib ko\u2018ring.");
       const code = String(b.code ?? "").trim().toUpperCase();
       const t = m.tenants.find((y) => (y.joinCode ?? "").toUpperCase() === code && code);
-      if (!t) throw bad("Novvoyxona kodi noto\u2018g\u2018ri. Kodni novvoyxonadan (admin) so\u2018rang.");
-      if (billing(t).state === "blocked") throw bad("Bu novvoyxona hozir bloklangan");
+      if (!t) throw bad2("Novvoyxona kodi noto\u2018g\u2018ri. Kodni novvoyxonadan (admin) so\u2018rang.");
+      if (billing(t).state === "blocked") throw bad2("Bu novvoyxona hozir bloklangan");
       const phone = normPhone(b.phone);
-      if (!validPhone(phone)) throw bad("Telefon raqamni to\u2018liq kiriting");
-      if (!String(b.name ?? "").trim()) throw bad("Do\u2018kon nomini kiriting");
-      if (String(b.password ?? "").length < 6) throw bad("Parol kamida 6 belgi");
+      if (!validPhone(phone)) throw bad2("Telefon raqamni to\u2018liq kiriting");
+      if (!String(b.name ?? "").trim()) throw bad2("Do\u2018kon nomini kiriting");
+      if (String(b.password ?? "").length < 6) throw bad2("Parol kamida 6 belgi");
       const shopId = "shop_" + rid(10);
       let nu;
       const mm = await saveMain((x2) => {
-        if (x2.users.some((y) => y.phone === phone)) throw bad("Bu raqam allaqachon ro\u2018yxatdan o\u2018tgan \u2014 \u201CKirish\u201D orqali kiring");
+        if (x2.users.some((y) => y.phone === phone)) throw bad2("Bu raqam allaqachon ro\u2018yxatdan o\u2018tgan \u2014 \u201CKirish\u201D orqali kiring");
         nu = { id: "u_" + rid(12), phone, name: String(b.name).trim().slice(0, 60), role: "market", tenantId: t.id, pass: hashPass(String(b.password)), active: true, shopId, shopIds: [shopId], createdAt: Date.now() };
         x2.users.push(nu);
         x2.usersVer++;
@@ -1013,9 +1355,9 @@ async function handle(req) {
       need(u, "admin");
       const b = await req.json();
       const code = String(b.joinCode ?? "").trim().toUpperCase().replace(/[^A-Z0-9-]/g, "");
-      if (code.length < 4) throw bad("Kod kamida 4 belgi (harf/raqam)");
+      if (code.length < 4) throw bad2("Kod kamida 4 belgi (harf/raqam)");
       await saveMain((mm) => {
-        if (mm.tenants.some((t) => t.id !== u.tenantId && (t.joinCode ?? "").toUpperCase() === code)) throw bad("Bu kod band, boshqasini yozing");
+        if (mm.tenants.some((t) => t.id !== u.tenantId && (t.joinCode ?? "").toUpperCase() === code)) throw bad2("Bu kod band, boshqasini yozing");
         mm.tenants.find((t) => t.id === u.tenantId).joinCode = code;
       });
       await audit(u.id, "tenant.code", code, u.tenantId ?? void 0);
@@ -1024,8 +1366,8 @@ async function handle(req) {
     if (p === "/api/my-shops" && M === "POST") {
       need(u, "market");
       const b = await req.json();
-      if (!String(b.name ?? "").trim()) throw bad("Filial nomini kiriting");
-      if (myShops(u).length >= 4) throw bad("Ko\u2018pi bilan 4 ta filial");
+      if (!String(b.name ?? "").trim()) throw bad2("Filial nomini kiriting");
+      if (myShops(u).length >= 4) throw bad2("Ko\u2018pi bilan 4 ta filial");
       const shopId = "shop_" + rid(10);
       const mm = await saveMain((x2) => {
         const me2 = x2.users.find((y) => y.id === u.id);
@@ -1044,13 +1386,13 @@ async function handle(req) {
       const nm = await saveMain(async (mm) => {
         const me = mm.users.find((y) => y.id === u.id);
         if (b.name !== void 0) {
-          if (!String(b.name).trim()) throw bad("Ismni kiriting");
+          if (!String(b.name).trim()) throw bad2("Ismni kiriting");
           me.name = String(b.name).trim().slice(0, 60);
         }
-        if (b.avatar !== void 0) me.avatar = b.avatar ? String(b.avatar).slice(0, 3e5) : void 0;
+        if (b.avatar !== void 0) me.avatar = await putAvatar(b.avatar, me.avatar);
         if (b.newPassword) {
-          if (!checkPass(String(b.oldPassword ?? ""), me.pass)) throw bad("Eski parol noto\u2018g\u2018ri");
-          if (String(b.newPassword).length < 6) throw bad("Parol kamida 6 belgi");
+          if (!checkPass(String(b.oldPassword ?? ""), me.pass)) throw bad2("Eski parol noto\u2018g\u2018ri");
+          if (String(b.newPassword).length < 6) throw bad2("Parol kamida 6 belgi");
           me.pass = hashPass(String(b.newPassword));
         }
         mm.usersVer++;
@@ -1064,6 +1406,8 @@ async function handle(req) {
       return json(200, { ok: true });
     }
     if (p === "/api/users" && M === "GET") {
+      const va = await cmd("HGETALL", "appv") ?? [], vers = {};
+      for (let i = 0; i < va.length; i += 2) vers[va[i]] = va[i + 1];
       const seenAll = await cmd("HGETALL", "seen");
       const seen = {};
       for (let i = 0; seenAll && i < seenAll.length; i += 2) seen[seenAll[i]] = Number(seenAll[i + 1]);
@@ -1072,7 +1416,7 @@ async function handle(req) {
       else if (u.role === "admin") list = m.users.filter((y) => y.tenantId === u.tenantId && y.id !== u.id);
       else list = m.users.filter((y) => y.tenantId === u.tenantId && y.id !== u.id && (canDm(u, y) || y.role === "courier" || y.role === "admin"));
       const show = u.role === "admin" || u.role === "root";
-      return json(200, list.map((y) => ({ ...pub(y), lastSeen: seen[y.id], phone: show || y.role === "admin" || y.role === "courier" ? y.phone : "", avatar: show || y.role === "admin" ? y.avatar : void 0, online: Date.now() - (seen[y.id] ?? 0) < ONLINE_MS, canChat: u.role === "root" ? true : canDm(u, y) })));
+      return json(200, list.map((y) => ({ ...pub(y), lastSeen: seen[y.id], app: vers[y.id], phone: show || y.role === "admin" || y.role === "courier" ? y.phone : "", avatar: show || y.role === "admin" ? pub(y).avatar : void 0, online: Date.now() - (seen[y.id] ?? 0) < ONLINE_MS, canChat: u.role === "root" ? true : canDm(u, y) })));
     }
     if (p === "/api/users" && M === "POST") {
       need(u, "admin", "root");
@@ -1081,18 +1425,18 @@ async function handle(req) {
       await saveMain((mm) => {
         const tid = u.role === "root" ? String(b.tenantId) : u.tenantId;
         const t = mm.tenants.find((y) => y.id === tid);
-        if (!t) throw bad("Novvoyxona topilmadi");
+        if (!t) throw bad2("Novvoyxona topilmadi");
         const role = String(b.role);
-        if (!["worker", "courier", "market", ...u.role === "root" ? ["admin"] : []].includes(role)) throw bad("Rol noto\u2018g\u2018ri");
+        if (!["worker", "courier", "market", ...u.role === "root" ? ["admin"] : []].includes(role)) throw bad2("Rol noto\u2018g\u2018ri");
         if (role === "market" && !b.shopId && u.role === "root") b.shopId = "-";
         const phone = normPhone(b.phone);
-        if (!validPhone(phone)) throw bad("Telefon raqamni to\u2018liq kiriting");
-        if (mm.users.some((y) => y.phone === phone)) throw bad("Bu raqam allaqachon ro\u2018yxatdan o\u2018tgan");
-        if (String(b.password ?? "").length < 6) throw bad("Parol kamida 6 belgi");
-        if (!String(b.name ?? "").trim()) throw bad("Ismni kiriting");
-        if (role === "market" && !b.shopId) throw bad("Do\u2018konni tanlang (avval \u201CDo\u2018konlar\u201D bo\u2018limida yarating)");
+        if (!validPhone(phone)) throw bad2("Telefon raqamni to\u2018liq kiriting");
+        if (mm.users.some((y) => y.phone === phone)) throw bad2("Bu raqam allaqachon ro\u2018yxatdan o\u2018tgan");
+        if (String(b.password ?? "").length < 6) throw bad2("Parol kamida 6 belgi");
+        if (!String(b.name ?? "").trim()) throw bad2("Ismni kiriting");
+        if (role === "market" && !b.shopId) throw bad2("Do\u2018konni tanlang (avval \u201CDo\u2018konlar\u201D bo\u2018limida yarating)");
         const limit = TARIFFS[t.tariff]?.users ?? 1e3;
-        if (u.role !== "root" && mm.users.filter((y) => y.tenantId === tid && y.active).length >= limit) throw bad(`Tarif chegarasi: ${limit} ta foydalanuvchi. Tarifni oshiring.`);
+        if (u.role !== "root" && role !== "market" && mm.users.filter((y) => y.tenantId === tid && y.active && y.role !== "market").length >= limit) throw bad2(`Tarif chegarasi: ${limit} ta foydalanuvchi. Tarifni oshiring.`);
         created = { id: "u_" + rid(12), phone, name: String(b.name).trim(), role, tenantId: tid, pass: hashPass(String(b.password)), active: true, shopId: role === "market" ? String(b.shopId) : void 0, shopIds: role === "market" ? [String(b.shopId)] : void 0, createdAt: Date.now() };
         mm.users.push(created);
         mm.usersVer++;
@@ -1104,19 +1448,19 @@ async function handle(req) {
       const b = await req.json();
       let target;
       let kick = false;
-      await saveMain((mm) => {
+      await saveMain(async (mm) => {
         target = mm.users.find((y) => y.id === x[1]);
         const actor = mm.users.find((y) => y.id === u.id);
         if (!target || !canManage(actor, target)) throw new HttpError(403, "Ruxsat yo\u2018q");
         if (b.name !== void 0) target.name = String(b.name).trim() || target.name;
         if (b.phone !== void 0) {
           const ph = normPhone(b.phone);
-          if (!validPhone(ph)) throw bad("Telefon raqamni to\u2018liq kiriting");
-          if (mm.users.some((y) => y.phone === ph && y.id !== target.id)) throw bad("Bu raqam band");
+          if (!validPhone(ph)) throw bad2("Telefon raqamni to\u2018liq kiriting");
+          if (mm.users.some((y) => y.phone === ph && y.id !== target.id)) throw bad2("Bu raqam band");
           target.phone = ph;
         }
         if (b.password) {
-          if (String(b.password).length < 6) throw bad("Parol kamida 6 belgi");
+          if (String(b.password).length < 6) throw bad2("Parol kamida 6 belgi");
           target.pass = hashPass(String(b.password));
           kick = true;
         }
@@ -1124,7 +1468,7 @@ async function handle(req) {
           target.active = !!b.active;
           if (!target.active) kick = true;
         }
-        if (b.avatar !== void 0) target.avatar = b.avatar || void 0;
+        if (b.avatar !== void 0) target.avatar = await putAvatar(b.avatar, target.avatar);
         if (b.shopId !== void 0 && target.role === "market") {
           target.shopId = String(b.shopId);
           if (!myShops(target).includes(target.shopId)) target.shopIds = [...myShops(target), target.shopId].slice(-4);
@@ -1140,6 +1484,7 @@ async function handle(req) {
         mm.usersVer++;
       });
       if (kick) await dropSessions(target.id);
+      if (b.active === false) await cancelOrders(m, target);
       await audit(u.id, "user.update", `${target.phone} ${Object.keys(b).filter((k) => k !== "password" && k !== "avatar").join(",")}${b.password ? ",parol" : ""}`, target.tenantId ?? void 0);
       return json(200, { user: pub(target) });
     }
@@ -1176,7 +1521,7 @@ async function handle(req) {
       const seenAll = await cmd("HGETALL", "seen");
       const seen = {};
       for (let i = 0; seenAll && i < seenAll.length; i += 2) seen[seenAll[i]] = Number(seenAll[i + 1]);
-      const on = (id) => Date.now() - (seen[id] ?? 0) < ONLINE_MS;
+      const on = (id2) => Date.now() - (seen[id2] ?? 0) < ONLINE_MS;
       const summary = async (mm, tid) => {
         const t = mm.tenants.find((y) => y.id === tid);
         const users = mm.users.filter((y) => y.tenantId === tid);
@@ -1199,10 +1544,10 @@ async function handle(req) {
         let tid = "";
         await saveMain((mm2) => {
           const phone = normPhone(b.ownerPhone);
-          if (!String(b.name ?? "").trim()) throw bad("Novvoyxona nomini kiriting");
-          if (!validPhone(phone)) throw bad("Egasining raqamini to\u2018liq kiriting");
-          if (mm2.users.some((y) => y.phone === phone)) throw bad("Bu raqam allaqachon ro\u2018yxatdan o\u2018tgan");
-          if (String(b.password ?? "").length < 6) throw bad("Parol kamida 6 belgi");
+          if (!String(b.name ?? "").trim()) throw bad2("Novvoyxona nomini kiriting");
+          if (!validPhone(phone)) throw bad2("Egasining raqamini to\u2018liq kiriting");
+          if (mm2.users.some((y) => y.phone === phone)) throw bad2("Bu raqam allaqachon ro\u2018yxatdan o\u2018tgan");
+          if (String(b.password ?? "").length < 6) throw bad2("Parol kamida 6 belgi");
           const ownerId = "u_" + rid(12);
           tid = "t_" + rid(10);
           mm2.tenants.push({ id: tid, joinCode: newCode(), name: String(b.name).trim(), address: String(b.address ?? ""), ownerId, tariff: b.tariff in TARIFFS ? b.tariff : "standart", paidUntil: Date.now() + Number(b.trialDays ?? 7) * DAY, manualBlock: false, createdAt: Date.now(), payments: [] });
@@ -1246,7 +1591,7 @@ async function handle(req) {
       }
       if ((x = p.match(/^\/api\/root\/impersonate\/([\w-]+)$/)) && M === "POST") {
         const target = m.users.find((y) => y.id === x[1]);
-        if (!target || target.role === "root") throw bad("Topilmadi");
+        if (!target || target.role === "root") throw bad2("Topilmadi");
         const ns = await newSession(target.id, u.id, target.tenantId, target.role);
         await audit(u.id, "impersonate", target.phone, target.tenantId ?? void 0);
         return json(200, loginPayload(m, target, ns.token, true));
@@ -1255,12 +1600,13 @@ async function handle(req) {
         let gone;
         await saveMain((mm) => {
           const i = mm.users.findIndex((y) => y.id === x[1]);
-          if (i < 0 || mm.users[i].role === "root") throw bad("Topilmadi");
+          if (i < 0 || mm.users[i].role === "root") throw bad2("Topilmadi");
           gone = mm.users[i];
           mm.users.splice(i, 1);
           mm.usersVer++;
         });
         await dropSessions(gone.id);
+        await cancelOrders(m, gone);
         await audit(u.id, "user.delete", `${gone.name} ${gone.phone}`, gone.tenantId ?? void 0);
         return json(200, { ok: true });
       }
@@ -1278,7 +1624,7 @@ async function handle(req) {
           delete mm.backups[tid];
           mm.usersVer++;
         });
-        for (const id of ids) await dropSessions(id);
+        for (const id2 of ids) await dropSessions(id2);
         await pipe([`state`, `base`, `ev`, `ids`, `chat`, `chatids`, `chatseq`, `locs`].map((k) => ["DEL", `t:${tid}:${k}`]));
         await audit(u.id, "tenant.delete", name, tid);
         return json(200, { ok: true });
@@ -1286,7 +1632,7 @@ async function handle(req) {
       if (p === "/api/root/upload" && M === "PUT") {
         const name = String(url.searchParams.get("name") ?? "").replace(/[^\w.-]/g, "");
         const part = Number(url.searchParams.get("part") ?? 0), parts = Number(url.searchParams.get("parts") ?? 1);
-        if (!/\.(zip|apk)$/.test(name) || !(parts >= 1 && parts <= 40) || !(part >= 0 && part < parts)) throw bad("Fayl nomi yoki bo\u2018lak noto\u2018g\u2018ri");
+        if (!/\.(zip|apk)$/.test(name) || !(parts >= 1 && parts <= 40) || !(part >= 0 && part < parts)) throw bad2("Fayl nomi yoki bo\u2018lak noto\u2018g\u2018ri");
         const buf = Buffer.from(await req.arrayBuffer());
         const CH = 512 * 1024;
         const sub = Math.ceil(buf.length / CH);
@@ -1326,11 +1672,11 @@ async function handle(req) {
       if (p === "/api/root/releases" && M === "POST") {
         const b = await req.json();
         const version = String(b.version ?? "").trim();
-        if (!/^\d+\.\d+\.\d+$/.test(version)) throw bad("Versiya formati: 3.0.1");
+        if (!/^\d+\.\d+\.\d+$/.test(version)) throw bad2("Versiya formati: 3.0.1");
         const hasZip = !!await cmd("HGET", "files", `bundle-${version}.zip`), hasApk = !!await cmd("HGET", "files", "novoy-pos.apk");
         const bundleUrl = hasZip ? `/api/app/bundle-${version}.zip` : version === VERSION ? `/app/bundle-${version}.zip` : void 0;
         const apkUrl = b.apkUrl ? String(b.apkUrl) : hasApk ? "/api/app/novoy-pos.apk" : void 0;
-        if (!bundleUrl && !apkUrl) throw bad(`bundle-${version}.zip yuklanmagan. Avval noutbukda \u201Cnpm run release\u201D, keyin shu yerda faylni yuklang.`);
+        if (!bundleUrl && !apkUrl) throw bad2(`bundle-${version}.zip yuklanmagan. Avval noutbukda \u201Cnpm run release\u201D, keyin shu yerda faylni yuklang.`);
         const r = { version, notes: String(b.notes ?? "").slice(0, 2e3), at: Date.now(), force: !!b.force, bundleUrl, apkUrl };
         await saveMain((mm) => {
           mm.releases.push(r);

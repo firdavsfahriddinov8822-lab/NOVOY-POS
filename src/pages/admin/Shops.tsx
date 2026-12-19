@@ -20,7 +20,7 @@ export default function Shops() {
   return (
     <Page title="Do‘konlar" sub={`${list.length} ta · umumiy qarz ${som(total)} so‘m`} wide actions={<button className="btn btn-primary btn-sm lg:btn-md" onClick={() => setEdit({})}><Plus size={17} />Yangi do‘kon</button>}>
       <div className="flex gap-2"><label className="input grow"><Search size={18} className="opacity-50" /><input placeholder="Nomi, telefon, manzil…" value={q} onChange={x => setQ(x.target.value)} /></label><Seg value={sort} onChange={setSort} items={[['debt', 'Qarz'], ['name', 'A–Z']]} /></div>
-      {list.length ? <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">{list.map(x => {
+      {list.length ? <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">{list.map(x => {
         const debt = s.shopDebt[x.id] ?? 0;
         const login = e.users.find(u => u.role === 'market' && u.shopId === x.id);
         return (
@@ -32,7 +32,7 @@ export default function Shops() {
             </div>
             <div className="flex items-end justify-between mt-3">
               <div className="text-xs opacity-60">{x.courierId ? '🚚 ' + e.nameOf(x.courierId) : 'Dastavchik biriktirilmagan'}{login && <div>📱 ilovada {e.online.has(login.id) && <span className="text-success">● onlayn</span>}</div>}</div>
-              <div className="text-right"><div className={cx('num font-extrabold text-lg', debt > 0 ? 'text-error' : 'text-success')}>{som(debt)}</div><div className="text-[10px] opacity-50">{debt > 0 ? 'qarz' : 'qarz yo‘q'}</div></div>
+              <div className="text-right"><div className={cx('num font-extrabold text-lg', debt > 0 ? 'text-error' : 'text-success')}>{som(debt)}</div><div className="text-xs opacity-50">{debt > 0 ? 'qarz' : 'qarz yo‘q'}</div></div>
             </div>
           </button>
         );
@@ -76,23 +76,24 @@ function ShopView({ id, onClose, onEdit }: { id: string | null; onClose: () => v
 function ShopEdit({ v, onClose }: { v: Partial<Shop> | null; onClose: () => void }) {
   const e = useEngine(); const s = e.state;
   const [f, setF] = useState<Partial<Shop>>({});
-  const [phone, setPhone] = useState('');
+  const [phone, setPhone] = useState(''); const [byCourier, setByCourier] = useState(false);
   const [lastV, setLastV] = useState<typeof v>(null);
-  if (v !== lastV) { setLastV(v); setF(v ? { prices: {}, ...v } : {}); setPhone((v?.phone ?? '').replace(/^998/, '')); }
+  if (v !== lastV) { setLastV(v); setF(v ? { prices: {}, ...v } : {}); setPhone((v?.phone ?? '').replace(/^998/, '')); setByCourier(!!v?.id && !v.lat); }
   const here = () => navigator.geolocation?.getCurrentPosition(p => setF(x => ({ ...x, lat: p.coords.latitude, lng: p.coords.longitude })), () => e.toast('GPS ruxsat berilmadi', 'err'), { enableHighAccuracy: true });
   const save = (archived = false) => {
+    if (!archived && !f.lat && !byCourier) return e.toast('Do‘kon qayerda? Xaritada belgilang yoki “Dastavchik belgilaydi” ni tanlang', 'err');
     if (e.emit({ type: 'shop.upsert', shopId: f.id ?? uid(), name: f.name ?? '', phone: phone.length === 9 ? '998' + phone : undefined, address: f.address, lat: f.lat, lng: f.lng, prices: Object.fromEntries(Object.entries(f.prices ?? {}).filter(([, p]) => p > 0)), courierId: f.courierId || undefined, archived })) { e.toast('Saqlandi'); onClose(); }
   };
   return (
     <Sheet open={!!v} onClose={onClose} wide title={f.id ? 'Do‘konni tahrirlash' : 'Yangi do‘kon'} footer={<>{f.id && <button className="btn btn-ghost text-error" onClick={async () => (await ask('Do‘kon arxivlansinmi?', { danger: true })) && save(true)}><Archive size={16} /></button>}<button className="btn btn-primary grow" onClick={() => save()}>Saqlash</button></>}>
-      <div className="grid sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Nomi"><input className="input" value={f.name ?? ''} onChange={x => setF({ ...f, name: x.target.value })} placeholder="Abror market" autoFocus /></Field>
         <Field label="Telefon"><PhoneInput value={phone} onChange={setPhone} /></Field>
         <Field label="Manzil"><input className="input" value={f.address ?? ''} onChange={x => setF({ ...f, address: x.target.value })} placeholder="Chilonzor 9-kvartal" /></Field>
         <Field label="Doimiy dastavchik"><select className="select" value={f.courierId ?? ''} onChange={x => setF({ ...f, courierId: x.target.value })}><option value="">—</option>{e.couriers().map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
       </div>
-      <Field label="Xaritadagi joyi (xaritaga bosing)"><Suspense fallback={<div className="h-[240px] skeleton" />}><MapView markers={[]} height={240} picked={f.lat ? { lat: f.lat, lng: f.lng! } : null} onPick={(lat, lng) => setF(x => ({ ...x, lat, lng }))} /></Suspense></Field>
-      <button className="btn btn-sm" onClick={here}><Crosshair size={15} />Hozirgi joyim</button>
+      <Field label="Do‘kon qayerda?" hint="Xaritani bosing. Belgini surib to‘g‘rilasa bo‘ladi"><Suspense fallback={<div className="h-[240px] skeleton" />}><MapView markers={[]} height={240} picked={f.lat ? { lat: f.lat, lng: f.lng! } : null} onPick={(lat, lng) => setF(x => ({ ...x, lat, lng }))} /></Suspense></Field>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2"><button className="btn h-12" onClick={here}><Crosshair size={16} />Hozir shu yerdaman</button>{!f.lat && <button className={cx('btn h-12', byCourier && 'btn-primary')} onClick={() => setByCourier(!byCourier)}>Dastavchik belgilaydi{byCourier && ' ✓'}</button>}</div>
       <div className="rounded-2xl bg-base-200 p-3 space-y-2">
         <div className="font-extrabold text-sm">Maxsus narxlar <span className="opacity-50 font-semibold">(bo‘sh = standart)</span></div>
         {breadsOf(s).map(b => <div key={b.id} className="flex items-center gap-3"><span className="grow font-semibold text-sm">{b.name} <span className="opacity-50 num">({som(b.price)})</span></span><div className="w-40"><MoneyInput value={f.prices?.[b.id] ?? ''} onChange={p => setF({ ...f, prices: { ...f.prices, [b.id]: Number(p) } })} placeholder={som(b.price)} /></div></div>)}

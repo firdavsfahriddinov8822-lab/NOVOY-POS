@@ -41,7 +41,7 @@ export default function Profile() {
         {me.role === 'courier' && <label className="flex items-center gap-3 mt-4"><input type="checkbox" className="toggle toggle-primary" checked={voice} onChange={x => { setVoice(x.target.checked); localStorage.setItem('novoy.voice', x.target.checked ? 'on' : 'off'); }} /><span className="font-semibold text-sm">Ovozli yo‘l-yo‘riq</span></label>}
       </Card>
       <Card title="Parolni o‘zgartirish">
-        <div className="grid sm:grid-cols-2 gap-3"><Field label="Eski parol"><input type="password" className="input" value={oldP} onChange={x => setOldP(x.target.value)} /></Field><Field label="Yangi parol"><input type="password" className="input" value={newP} onChange={x => setNewP(x.target.value)} placeholder="kamida 6 belgi" /></Field></div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3"><Field label="Eski parol"><input type="password" className="input" value={oldP} onChange={x => setOldP(x.target.value)} /></Field><Field label="Yangi parol"><input type="password" className="input" value={newP} onChange={x => setNewP(x.target.value)} placeholder="kamida 6 belgi" /></Field></div>
         <button className="btn mt-3" disabled={!oldP || newP.length < 6} onClick={() => patch({ oldPassword: oldP, newPassword: newP }, 'Parol o‘zgardi').then(() => { setOldP(''); setNewP(''); })}><KeyRound size={16} />O‘zgartirish</button>
       </Card>
       <Card title="Ilova">

@@ -39,13 +39,13 @@ export async function applyUpdate(r: AppRelease, base: string, onProgress?: (p: 
 }
 
 export type GpsError = string;
-export function watchGps(cb: (p: { lat: number; lng: number; acc?: number; speed?: number; ts: number }) => void, onErr: (e: GpsError) => void): () => void {
+export function watchGps(cb: (p: { lat: number; lng: number; acc?: number; speed?: number; ts: number }) => void, onErr: (e: GpsError) => void, fine = false): () => void {
   let stop = () => {};
   const msg = (code?: number | string) => code === 1 || code === 'OS-PLUG-GLOC-0003' ? 'Joylashuvga ruxsat berilmadi. Sozlamalardan ruxsat bering.' : code === 2 ? 'GPS o‘chiq. Telefonda joylashuvni yoqing.' : 'GPS signal yo‘q';
   if (IS_NATIVE) {
     // Fon rejimida ham ishlaydi (doimiy bildirishnoma bilan) — ilova yopiq bo'lsa ham joylashuv yuboriladi
     let id: string | null = null; let dead = false;
-    BG().addWatcher({ backgroundTitle: 'NOVOY dastavka', backgroundMessage: 'Joylashuvingiz novvoyxonaga yuborilmoqda', requestPermissions: true, stale: false, distanceFilter: 25 }, (loc: any, err: any) => {
+    BG().addWatcher(fine ? { requestPermissions: false, stale: false, distanceFilter: 0 } : { backgroundTitle: 'NOVOY dastavka', backgroundMessage: 'Joylashuvingiz novvoyxonaga yuborilmoqda', requestPermissions: true, stale: false, distanceFilter: 25 }, (loc: any, err: any) => {
       if (err) return onErr(err.code === 'NOT_AUTHORIZED' ? msg(1) : msg(2));
       if (loc) cb({ lat: loc.latitude, lng: loc.longitude, acc: loc.accuracy, speed: loc.speed ?? undefined, ts: loc.time ?? Date.now() });
     }).then((w: string) => { id = w; if (dead) BG().removeWatcher({ id: w }); }).catch(() => onErr('Qurilmada GPS yo‘q'));
@@ -53,7 +53,7 @@ export function watchGps(cb: (p: { lat: number; lng: number; acc?: number; speed
   } else if ('geolocation' in navigator) {
     const id = navigator.geolocation.watchPosition(
       pos => cb({ lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy, speed: pos.coords.speed ?? undefined, ts: pos.timestamp }),
-      e => onErr(msg(e.code)), { enableHighAccuracy: true, maximumAge: 5000, timeout: 20_000 });
+      e => onErr(msg(e.code)), { enableHighAccuracy: true, maximumAge: fine ? 0 : 5000, timeout: 20_000 });
     stop = () => navigator.geolocation.clearWatch(id);
   } else onErr('Qurilmada GPS yo‘q');
   return () => stop();

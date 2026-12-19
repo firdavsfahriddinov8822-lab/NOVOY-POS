@@ -3,7 +3,9 @@ import { useEngine, engine, APP_VERSION } from '../lib/engine.ts';
 import { calls } from '../lib/rtc.ts';
 import { applyUpdate, cmpVer } from '../lib/native.ts';
 import { cx, Sheet, Avatar } from './kit.tsx';
+import { MoveTray } from './Moves.tsx';
 import { go } from './store.ts';
+import { describe } from '../lib/sel.ts';
 import { dateFull } from '../lib/format.ts';
 import { Wifi, WifiOff, Loader2, MoreHorizontal, AlertTriangle, Eye, Phone, PhoneOff, Mic, MicOff, Download, CloudOff, Moon, Sun } from 'lucide-react';
 
@@ -21,7 +23,7 @@ export function Layout({ items, bottom, active, children }: { items: NavItem[]; 
       <aside className="hidden lg:flex w-[268px] shrink-0 flex-col h-dvh sticky top-0 border-r border-base-300 bg-base-100">
         <div className="px-5 pt-6 pb-5 flex items-center gap-3">
           <img src="/icon.svg" className="size-11 rounded-2xl shadow-sm" alt="" />
-          <div className="min-w-0"><div className="font-extrabold tracking-tight leading-none text-lg">NOVOY</div><div className="text-[11.5px] font-semibold opacity-55 mt-1 truncate max-w-[170px]">{e.session?.tenant?.name ?? (e.me?.role === 'root' ? 'Mega root' : 'POS')}</div></div>
+          <div className="min-w-0"><div className="font-extrabold tracking-tight leading-none text-lg">NOVOY</div><div className="text-xs font-semibold opacity-55 mt-1 truncate max-w-[170px]">{e.session?.tenant?.name ?? (e.me?.role === 'root' ? 'Mega root' : 'POS')}</div></div>
         </div>
         <nav className="px-3 grow overflow-y-auto scroll-thin space-y-0.5">
           {items.map(n => (
@@ -56,13 +58,13 @@ export function Layout({ items, bottom, active, children }: { items: NavItem[]; 
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-base-100/95 backdrop-blur-xl border-t border-base-300 safe-b">
         <div className="flex h-[64px]">
           {bottomItems.map(n => (
-            <a key={n.k} href={'#/' + n.k} className={cx('flex-1 flex flex-col items-center justify-center gap-1 text-[10.5px] font-bold relative', active === n.k ? 'text-primary' : 'opacity-55')}>
+            <a key={n.k} href={'#/' + n.k} className={cx('flex-1 flex flex-col items-center justify-center gap-1 text-xs font-bold relative', active === n.k ? 'text-primary' : 'opacity-55')}>
               <span className={cx('h-8 w-14 rounded-full grid place-items-center transition', active === n.k && 'bg-primary/12')}><n.i size={21} strokeWidth={2.2} /></span>{n.l}
               {badge(n) > 0 && <span className="absolute top-1.5 left-1/2 ml-2 badge badge-primary badge-xs font-bold">{badge(n)}</span>}
             </a>
           ))}
           {rest.length > 0 && (
-            <button onClick={() => setMore(true)} className={cx('flex-1 flex flex-col items-center justify-center gap-1 text-[10.5px] font-bold', rest.some(r => r.k === active) ? 'text-primary' : 'opacity-55')}>
+            <button onClick={() => setMore(true)} className={cx('flex-1 flex flex-col items-center justify-center gap-1 text-xs font-bold', rest.some(r => r.k === active) ? 'text-primary' : 'opacity-55')}>
               <span className="h-8 w-14 rounded-full grid place-items-center"><MoreHorizontal size={21} /></span>Ko‘proq
             </button>
           )}
@@ -77,6 +79,7 @@ export function Layout({ items, bottom, active, children }: { items: NavItem[]; 
           ))}
         </div>
       </Sheet>
+      <UndoBar />
       <Toasts />
       <CallOverlay />
     </div>
@@ -92,9 +95,9 @@ function ThemeBtn() {
 export function ConnText() {
   const e = useEngine();
   const q = e.pending.length + e.chatPending.length;
-  const map = { online: ['Onlayn', 'text-success', Wifi], connecting: ['Ulanmoqda…', 'opacity-60', Loader2], searching: ['Server qidirilmoqda…', 'opacity-60', Loader2], offline: ['Oflayn', 'text-warning', WifiOff], ready: ['Server topildi', 'text-success', Wifi], noserver: ['Server topilmadi', 'text-error', CloudOff] } as const;
+  const map = { online: ['Onlayn', 'text-success', Wifi], connecting: ['Ulanmoqda…', 'opacity-60', Loader2], searching: ['Server qidirilmoqda…', 'opacity-60', Loader2], offline: ['Internet yo‘q, yozish mumkin', 'text-warning', WifiOff], ready: ['Server topildi', 'text-success', Wifi], noserver: [e.session ? 'Internet yo‘q, yozish mumkin' : 'Server topilmadi', e.session ? 'text-warning' : 'text-error', CloudOff] } as const;
   const [t, c, I] = map[e.conn];
-  return <div className={cx('flex items-center gap-1 text-[11px] font-bold', c)}><I size={12} className={e.conn === 'connecting' || e.conn === 'searching' ? 'animate-spin' : ''} />{t}{q > 0 && <span className="opacity-80"> · {q} ta navbatda</span>}</div>;
+  return <div className={cx('flex items-center gap-1 text-xs font-bold', c)}><I size={12} className={e.conn === 'connecting' || e.conn === 'searching' ? 'animate-spin' : ''} />{t}{q > 0 && <span className="opacity-80"> · {q} ta navbatda</span>}</div>;
 }
 
 function Banners() {
@@ -112,6 +115,8 @@ function Banners() {
   };
   return (
     <div className="px-4 lg:px-8 pt-3 space-y-2 empty:hidden max-w-7xl mx-auto w-full">
+      <RejectedTray />
+      <MoveTray />
       {e.session?.impersonated && (
         <div className="alert alert-info py-2.5 rounded-2xl"><Eye size={18} /><span className="text-sm font-semibold grow">Mega root rejimi: <b>{e.me?.name}</b> akkauntida ishlayapsiz (to‘liq huquq)</span><button className="btn btn-sm" onClick={() => e.logout()}>Mega root’ga qaytish</button></div>
       )}
@@ -132,6 +137,29 @@ function Banners() {
       )}
     </div>
   );
+}
+
+function UndoBar() {
+  const e = useEngine();
+  if (!e.undo) return null;
+  return (
+    <div className="fixed inset-x-0 bottom-[72px] lg:bottom-6 z-40 flex justify-center pointer-events-none px-4">
+      <div className="pointer-events-auto bg-neutral text-neutral-content rounded-2xl shadow-lg flex items-center gap-3 pl-4 pr-1.5 py-1.5 font-semibold text-sm">Yozildi ✓<button className="btn h-11" onClick={() => e.undoLast()}>Bekor qilish</button></div>
+    </div>
+  );
+}
+
+function RejectedTray() {
+  const e = useEngine(); const [open, setOpen] = useState(false);
+  if (!e.rejected.length) return null;
+  return (<>
+    <button className="alert alert-error rounded-2xl py-3 w-full text-left font-bold text-sm" onClick={() => setOpen(true)}><AlertTriangle size={20} />O‘tmagan yozuvlar: {e.rejected.length} ta. Ko‘rish uchun bosing</button>
+    <Sheet open={open} onClose={() => setOpen(false)} title="O‘tmagan yozuvlar">
+      <p className="text-sm opacity-70">Bu yozuvlar hisobga kirmadi. Sababini tuzatib, qayta yuboring.</p>
+      {e.rejected.map(r => { const d = describe(r.e, e.state, id => e.nameOf(id)); return (
+        <div key={r.e.id} className="rounded-2xl bg-base-200 p-3 space-y-2"><div className="font-bold">{d.icon} {d.title}</div><div className="text-sm opacity-70">{d.detail}</div><div className="text-sm font-semibold text-error">{r.error}</div>
+          <div className="flex gap-2"><button className="btn h-11 grow" onClick={() => e.resolveRejected(r.e.id, false)}>Ro‘yxatdan olish</button><button className="btn btn-primary h-11 grow" onClick={() => e.resolveRejected(r.e.id, true)}>Qayta yuborish</button></div></div>); })}
+    </Sheet></>);
 }
 
 function Toasts() {

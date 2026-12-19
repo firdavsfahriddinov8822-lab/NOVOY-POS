@@ -2,7 +2,8 @@
 // Real vaqt: ilova /api/sync ga har bir necha soniyada murojaat qiladi (yozuvlar, chat, GPS, qo'ng'iroq signallari bitta so'rovda).
 import { scryptSync, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { pipe, cmd, getJson, withLock, redisReady } from './redis.ts';
-import { authorize, validate, visibleTo, available, BizError, emptyState, apply, reduce, totalDebt, myShops, type Actor } from '../shared/reducer.ts';
+import { cleanEvent, orderLimit } from '../shared/guard.ts';
+import { authorize, validate, viewFor, sanitize, canReverse, normalize, available, BizError, emptyState, apply, reduce, totalDebt, myShops, type Actor } from '../shared/reducer.ts';
 import { billing, payExtend, DAY } from '../shared/billing.ts';
 import { TARIFFS, type BizEvent, type BizState, type ChatMsg, type PublicUser, type Role, type Tariff, type Tenant, type AppRelease } from '../shared/types.ts';
 import pkg from '../package.json' with { type: 'json' };
@@ -25,7 +26,7 @@ const hashPass = (p: string) => { const salt = randomBytes(16); return 'scrypt$'
 const checkPass = (p: string, h: string) => { const [, s, k] = h.split('$'); if (!s || !k) return false; return timingSafeEqual(scryptSync(p, Buffer.from(s, 'hex'), 32), Buffer.from(k, 'hex')); };
 export const normPhone = (raw: string) => { const d = String(raw ?? '').replace(/\D/g, ''); return d.length === 9 ? '998' + d : d; };
 const validPhone = (p: string) => /^998\d{9}$/.test(p);
-const pub = (u: UserRec): PublicUser & { lastSeen?: number } => ({ id: u.id, phone: u.phone, name: u.name, role: u.role, tenantId: u.tenantId, active: u.active, avatar: u.avatar, shopId: u.shopId, shopIds: u.role === 'market' ? myShops(u) : undefined, createdAt: u.createdAt });
+const pub = (u: UserRec): PublicUser & { lastSeen?: number } => ({ id: u.id, phone: u.phone, name: u.name, role: u.role, tenantId: u.tenantId, active: u.active, avatar: u.avatar?.startsWith('/') ? ORIGIN + u.avatar : u.avatar, shopId: u.shopId, shopIds: u.role === 'market' ? myShops(u) : undefined, createdAt: u.createdAt });
 const actorOf = (u: UserRec): Actor => ({ id: u.id, role: u.role, shopId: u.shopId, shopIds: u.shopIds });
 const newCode = () => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = ''; for (const x of randomBytes(6)) c += a[x % a.length]; return c; };
 const json = (code: number, body: unknown) => new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...CORS } });
@@ -38,6 +39,7 @@ async function loadMain(): Promise<Main> {
   if (m.tenants.some(t => !t.joinCode)) { await withLock('main', async () => { const f = (await getJson<Main>('main')) ?? m; for (const t of f.tenants) t.joinCode ??= newCode(); await cmd('SET', 'main', JSON.stringify(f)); m.tenants = f.tenants; }); }
   // Mega root Vercel muhit o'zgaruvchilaridan: MEGAROOT_LOGIN, MEGAROOT_PASSWORD, MEGAROOT_PHONE (ixtiyoriy)
   const L = (process.env.MEGAROOT_LOGIN ?? '').trim().toLowerCase(), P = process.env.MEGAROOT_PASSWORD ?? '';
+  let rootChanged = '';
   if (L && P) {
     const sig = createHash('sha256').update(L + '\n' + P + '\n' + (process.env.MEGAROOT_PHONE ?? '')).digest('hex');
     if (m.rootEnv !== sig) {
@@ -50,11 +52,25 @@ async function loadMain(): Promise<Main> {
         if (process.env.MEGAROOT_PHONE) r.phone = normPhone(process.env.MEGAROOT_PHONE);
         fresh.rootEnv = sig;
         await cmd('SET', 'main', JSON.stringify(fresh));
-        Object.assign(m, fresh);
+        Object.assign(m, fresh); rootChanged = r.id;
       });
     }
   }
+  if (rootChanged) await dropSessions(rootChanged); // parol almashsa eski kirishlar yopiladi
+  if (m.users.some(u => u.avatar?.startsWith('data:'))) await withLock('main', async () => { // eski rasmlar alohida kalitga
+    const f = (await getJson<Main>('main')) ?? m;
+    for (const u of f.users) if (u.avatar?.startsWith('data:')) u.avatar = await putAvatar(u.avatar);
+    await cmd('SET', 'main', JSON.stringify(f)); m.users = f.users;
+  });
   return m;
+}
+const AV = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/;
+/** Rasm "main" hujjatida emas, o'z kalitida turadi; foydalanuvchida faqat manzil qoladi */
+async function putAvatar(v: unknown, old?: string): Promise<string | undefined> {
+  if (old?.startsWith('/api/avatar/')) { if (v === old || (typeof v === 'string' && v.endsWith(old))) return old; await cmd('DEL', 'av:' + old.slice(12)); }
+  if (!v) return undefined;
+  if (typeof v !== 'string' || v.length > 300_000 || !AV.test(v)) return undefined;
+  const k = rid(20); await cmd('SET', 'av:' + k, v); return '/api/avatar/' + k;
 }
 async function saveMain(fn: (m: Main) => void | Promise<void>): Promise<Main> {
   return withLock('main', async () => {
@@ -64,6 +80,7 @@ async function saveMain(fn: (m: Main) => void | Promise<void>): Promise<Main> {
     return m;
   });
 }
+let ORIGIN = ''; // rasm manzili uchun
 let REQ: Request | null = null; // joriy so'rov (log uchun)
 export function clientInfo(req: Request | null) {
   const h = (k: string) => req?.headers.get(k) ?? '';
@@ -135,22 +152,13 @@ function canUseChat(m: Main, u: UserRec, chat: string) {
 }
 const chatTenant = (m: Main, chat: string) => { const [k, a] = chat.split(':'); return k === 'team' || k === 'support' ? a : m.users.find(u => u.id === a)?.tenantId ?? null; };
 
-function sanitize(s: BizState, a: Actor): BizState {
-  if (a.role !== 'market') return s;
-  const mine = myShops(a); const o = emptyState();
-  o.settings = { ...o.settings, name: s.settings.name, phone: s.settings.phone };
-  o.breads = Object.fromEntries(Object.entries(s.breads).map(([k, b]) => [k, { ...b, cost: undefined, recipe: [], pieceRate: 0 }]));
-  for (const id of mine) { if (s.shops[id]) o.shops[id] = s.shops[id]; if (s.shopDebt[id]) o.shopDebt[id] = s.shopDebt[id]; if (s.shopLedger[id]) o.shopLedger[id] = s.shopLedger[id]; }
-  o.orders = Object.fromEntries(Object.entries(s.orders).filter(([, x]) => mine.includes(x.shopId)));
-  o.lastSeq = s.lastSeq; return o;
-}
-
 // ---------------- novvoyxona jurnali (Redis) ----------------
 // t:<id>:base {s,seq}  ·  t:<id>:state {s,seq}  ·  t:<id>:ev (zset, ball = seq)  ·  t:<id>:ids (hash id→seq)
 async function loadState(tid: string): Promise<{ s: BizState; seq: number; baseSeq: number }> {
   const [st, bs] = await pipe([['GET', `t:${tid}:state`], ['GET', `t:${tid}:base`]]);
   const base = bs ? JSON.parse(bs as string) as { s: BizState; seq: number } : { s: emptyState(), seq: 0 };
   let cur = st ? JSON.parse(st as string) as { s: BizState; seq: number } : { s: base.s, seq: base.seq };
+  normalize(base.s); normalize(cur.s);
   // yozilmay qolgan hodisalar bo'lsa — yetkazib olish
   const extra = ((await cmd('ZRANGEBYSCORE', `t:${tid}:ev`, `(${cur.seq}`, '+inf')) as string[]).map(x => JSON.parse(x) as BizEvent);
   if (extra.length) { if (extra.some(e => e.type === 'reverse')) { const all = ((await cmd('ZRANGEBYSCORE', `t:${tid}:ev`, `(${base.seq}`, '+inf')) as string[]).map(x => JSON.parse(x)); cur = { s: reduce(all, base.s), seq: all.at(-1)?.seq ?? base.seq }; } else { for (const e of extra) apply(cur.s, e); cur.seq = extra.at(-1)!.seq!; } }
@@ -165,27 +173,30 @@ async function writeEvents(m: Main, u: UserRec, sess: Session | null, list: BizE
     const cur = await loadState(tid);
     const known = (await pipe(list.map(e => ['HGET', `t:${tid}:ids`, String(e?.id)]))) as (string | null)[];
     const writes: (string | number)[][] = [];
-    let needFull = false;
+    let needFull = false; const batch = new Map<string, BizEvent>();
     for (let i = 0; i < list.length; i++) {
       const raw = list[i];
-      if (known[i]) continue; // allaqachon bor — sync qaytaradi
-      const e = { ...raw, by: u.id } as BizEvent; delete (e as { seq?: number }).seq;
-      if (typeof e.id !== 'string' || !e.id || typeof e.type !== 'string') { out.push({ t: 'reject', id: raw?.id, error: 'Noto‘g‘ri yozuv' }); continue; }
-      const now = Date.now(); if (!Number.isFinite(e.ts) || e.ts > now + 5 * 60_000) e.ts = now;
-      const err = system ? null : authorize(actorOf(u), e, cur.s); if (err) { out.push({ t: 'reject', id: e.id, error: err }); continue; }
+      if (known[i] || batch.has(String(raw?.id))) continue; // allaqachon bor — sync qaytaradi
+      let e: BizEvent;
+      try { e = cleanEvent({ ...raw, by: u.id }); } catch (x) { out.push({ t: 'reject', id: raw?.id, error: (x as Error).message }); continue; }
+      const now = Date.now(); if (e.ts > now + 5 * 60_000) e.ts = now;
+      const err = system ? null : authorize(actorOf(u), e, cur.s) ?? (u.role === 'market' ? orderLimit(e, cur.s, now) : null); if (err) { out.push({ t: 'reject', id: e.id, error: err }); continue; }
       if (e.type === 'reverse') {
         const ts = (await cmd('HGET', `t:${tid}:ids`, e.eventId)) as string | null;
-        const target = ts ? ((await cmd('ZRANGEBYSCORE', `t:${tid}:ev`, ts, ts)) as string[]).map(x => JSON.parse(x) as BizEvent)[0] : null;
+        const same = batch.get(e.eventId);
+        const target = same ?? (ts ? ((await cmd('ZRANGEBYSCORE', `t:${tid}:ev`, ts, ts)) as string[]).map(x => JSON.parse(x) as BizEvent)[0] : null);
         if (!target || target.type === 'reverse') { out.push({ t: 'reject', id: e.id, error: 'Bu yozuvni bekor qilib bo‘lmaydi' }); continue; }
-        if (now - target.ts > 7 * DAY) { out.push({ t: 'reject', id: e.id, error: '7 kundan eski yozuvni bekor qilib bo‘lmaydi' }); continue; }
+        const no = canReverse(actorOf(u), e, target, now, !!same); if (no) { out.push({ t: 'reject', id: e.id, error: no }); continue; }
       }
       try { validate(cur.s, e); } catch (x) {
         const offline = now - e.ts > 60_000;
-        const factual = !['order.create', 'order.assign', 'order.cancel', 'reverse', 'bread.upsert', 'material.upsert', 'shop.upsert'].includes(e.type);
+        const factual = !['shop.locate', 'move.answer', 'move.ack', 'order.create', 'order.assign', 'order.cancel', 'reverse', 'bread.upsert', 'material.upsert', 'shop.upsert'].includes(e.type);
         if (!(x instanceof BizError) || !(offline && factual)) { out.push({ t: 'reject', id: e.id, error: (x as Error).message }); continue; }
+        e.late = (x as Error).message;
       }
-      e.seq = ++cur.seq;
-      if (e.type === 'reverse') needFull = true; else apply(cur.s, e);
+      if (!e.late && now - e.ts > 72 * 3600_000) e.late = '72 soatdan keyin yuborilgan';
+      e.seq = ++cur.seq; batch.set(e.id, e);
+            if (e.type === 'reverse') needFull = true; else apply(cur.s, e);
       writes.push(['ZADD', `t:${tid}:ev`, e.seq, JSON.stringify(e)], ['HSET', `t:${tid}:ids`, e.id, e.seq]);
     }
     if (!writes.length) return;
@@ -204,8 +215,17 @@ async function writeEvents(m: Main, u: UserRec, sess: Session | null, list: BizE
   return out;
 }
 
+/** Akkaunt yopilsa, u bergan ochiq zakazlar bekor bo'ladi — non bo'shaydi */
+async function cancelOrders(m: Main, u: UserRec) {
+  if (u.role !== 'market' || !u.tenantId) return;
+  const { s } = await loadState(u.tenantId);
+  const list = Object.values(s.orders).filter(o => o.by === u.id && (o.status === 'new' || o.status === 'assigned'))
+    .map(o => ({ type: 'order.cancel', orderId: o.id, reason: 'Akkaunt yopildi', id: 'ban_' + rid(12), ts: Date.now(), by: u.id }) as BizEvent);
+  if (list.length) await writeEvents(m, u, null, list, true);
+}
+
 // ---------------- /api/sync ----------------
-interface SyncBody { since?: number; chatSince?: number; locSince?: number; relAt?: number; usersVer?: number; events?: BizEvent[]; chats?: ChatMsg[]; signals?: any[] }
+interface SyncBody { app?: string; since?: number; chatSince?: number; locSince?: number; relAt?: number; usersVer?: number; events?: BizEvent[]; chats?: ChatMsg[]; signals?: any[] }
 interface Vers { v?: number; lv?: number; mv?: number; sv?: number }
 /** Arzon tekshiruv: hech narsa o'zgarmagan bo'lsa 3 ta Redis buyrug'i bilan javob (Upstash/Vercel limitlarini tejash) */
 export async function quickSync(req: Request): Promise<Response | null> {
@@ -254,7 +274,7 @@ async function sync(req: Request, m: Main) {
     if (await cmd('HGET', `t:${ctid}:chatids`, String(c.id))) continue;
     if ((c.image?.length ?? 0) + (c.audio?.length ?? 0) > 900_000) { msgs.push({ t: 'chatReject', id: c.id, error: 'Fayl juda katta' }); continue; }
     const seq = (await cmd('INCR', `t:${ctid}:chatseq`)) as number;
-    const msg: ChatMsg = { id: String(c.id || rid()), chat: c.chat, from: u.id, ts: now, text: c.text?.slice(0, 4000), image: c.image, audio: c.audio, audioSec: c.audioSec, seq };
+    const msg: ChatMsg = { id: String(c.id || rid()), chat: c.chat, from: u.id, ts: now, text: typeof c.text === 'string' ? c.text.slice(0, 4000) : undefined, image: /^data:image\//.test(String(c.image)) ? String(c.image) : undefined, audio: /^data:audio\//.test(String(c.audio)) ? String(c.audio) : undefined, audioSec: c.audioSec, seq };
     const w: (string | number)[][] = [['ZADD', `t:${ctid}:chat`, seq, JSON.stringify(msg)], ['HSET', `t:${ctid}:chatids`, msg.id, seq], ['ZREMRANGEBYRANK', `t:${ctid}:chat`, 0, -3001]];
     w.push(['INCR', `ver:${ctid}`]);
     if (c.chat.startsWith('support:')) w.push(['ZADD', 'support', now, JSON.stringify(msg)], ['ZREMRANGEBYRANK', 'support', 0, -3001], ['INCR', 'ver:support']);
@@ -283,6 +303,7 @@ async function sync(req: Request, m: Main) {
       if (to) toBox(to, { t: 'rpcResult', id: g.id, result: g.result, error: g.error });
     }
   }
+  if (typeof b.app === 'string' && /^[\d.]{1,12}$/.test(b.app)) outW.push(['HSET', 'appv', u.id, b.app]);
   outW.push(['HSET', 'seen', u.id, now], ['LRANGE', 'box:' + u.id, 0, -1], ['DEL', 'box:' + u.id]);
   const res = await pipe(outW);
   for (const x of (res[res.length - 2] as string[]) ?? []) msgs.push(JSON.parse(x));
@@ -299,10 +320,10 @@ async function sync(req: Request, m: Main) {
     if (since < cur.baseSeq || since > cur.seq) {
       const base = (await getJson<{ s: BizState; seq: number }>(`t:${tid}:base`)) ?? { s: emptyState(), seq: 0 };
       const tail = ((await cmd('ZRANGEBYSCORE', `t:${tid}:ev`, `(${base.seq}`, '+inf')) as string[]).map(x => JSON.parse(x) as BizEvent);
-      msgs.push({ t: 'snapshot', base: sanitize(base.s, a), baseSeq: base.seq, events: tail.filter(e => visibleTo(a, e, cur.s)) });
+      msgs.push({ t: 'snapshot', base: sanitize(base.s, a), baseSeq: base.seq, events: tail.map(e => viewFor(a, e, cur.s)).filter(Boolean) });
     } else if (since < cur.seq) {
       const ev = ((await cmd('ZRANGEBYSCORE', `t:${tid}:ev`, `(${since}`, '+inf')) as string[]).map(x => JSON.parse(x) as BizEvent);
-      msgs.push({ t: 'events', events: ev.filter(e => visibleTo(a, e, cur.s)), upTo: cur.seq });
+      msgs.push({ t: 'events', events: ev.map(e => viewFor(a, e, cur.s)).filter(Boolean), upTo: cur.seq });
     }
     const ch = ((await cmd('ZRANGEBYSCORE', `t:${tid}:chat`, `(${Number(b.chatSince) || 0}`, '+inf')) as string[]).map(x => JSON.parse(x) as ChatMsg);
     const mine = ch.filter(x => chatMembers(m, x.chat).includes(u.id));
@@ -327,17 +348,25 @@ async function sync(req: Request, m: Main) {
 }
 
 // ---------------- marshrutlar ----------------
+const LOGIN_WINDOW = 900;
+/** Hisoblagich: muddat faqat birinchi urinishda qo'yiladi */
+const hit = async (key: string, sec: number) => (await pipe([['SET', key, 0, 'EX', sec, 'NX'], ['INCR', key]]))[1] as number;
 const loginKey = (req: Request, phone: string) => 'lt:' + (req.headers.get('x-real-ip') || req.headers.get('x-forwarded-for')?.split(',')[0] || '?').trim() + '|' + String(phone).trim().toLowerCase();
 
 export async function handle(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   REQ = req;
-  const url = new URL(req.url);
+  const url = new URL(req.url); ORIGIN = url.origin;
   const p = url.pathname.replace(/\/+$/, '') || '/'; const M = req.method;
   try {
     if (p === '/api/health') return json(200, { ok: true, app: 'novoy', mode: 'cloud', version: VERSION, time: Date.now(), storage: redisReady() ? 'redis' : 'none' });
     if (!redisReady()) return json(503, { error: 'Vercel’da Upstash Redis ulanmagan (Storage → Upstash Redis → Connect)' });
     if (p === '/api/sync' && M === 'POST') { const q = await quickSync(req); if (q) return q; }
+    const av = p.match(/^\/api\/avatar\/([a-z0-9]{10,40})$/);
+    if (av) {
+      const d = String((await cmd('GET', 'av:' + av[1])) ?? '').match(AV); if (!d) throw new HttpError(404, 'Topilmadi');
+      return new Response(Buffer.from(d[2], 'base64'), { headers: { 'content-type': 'image/' + d[1], 'x-content-type-options': 'nosniff', ...CORS, 'cache-control': 'public, max-age=31536000, immutable' } });
+    }
     const m = await loadMain();
     let x: RegExpMatchArray | null;
     if (p === '/api/releases/latest') return json(200, m.releases.at(-1) ?? null);
@@ -353,12 +382,12 @@ export async function handle(req: Request): Promise<Response> {
     if (p === '/api/sync' && M === 'POST') return await sync(req, m);
     if (p === '/api/login' && M === 'POST') {
       const b = await req.json().catch(() => ({}));
-      const key = loginKey(req, b.phone);
-      const tries = Number(await cmd('GET', key)) || 0;
-      if (tries >= 5) { const ttl = Number(await cmd('TTL', key)); throw new HttpError(429, `Ko‘p urinish. ${Math.max(ttl, 1)} soniyadan so‘ng qayta urinib ko‘ring.`); }
       const u = findByLogin(m, b.phone);
+      const key = loginKey(req, u?.id ?? normPhone(b.phone).slice(0, 40));
+      const tries = await hit(key, LOGIN_WINDOW); // avval sanaladi, keyin parol tekshiriladi
+      if (tries > 5) { const ttl = Number(await cmd('TTL', key)); throw new HttpError(429, `Ko‘p urinish. ${Math.max(ttl, 1)} soniyadan so‘ng qayta urinib ko‘ring.`); }
       if (!u || !checkPass(String(b.password ?? ''), u.pass)) {
-        const n = (await pipe([['INCR', key], ['EXPIRE', key, 60]]))[0] as number;
+        const n = tries;
         await audit(u?.id ?? '-', 'login.fail', `${String(b.phone).slice(0, 40)}${u ? '' : ' (topilmadi)'}`, u?.tenantId ?? undefined);
         const left = 5 - n;
         throw new HttpError(401, (u ? 'Parol noto‘g‘ri' : 'Bunday telefon raqam yoki login topilmadi') + (left > 0 ? ` (yana ${left} ta urinish)` : ''));
@@ -372,7 +401,7 @@ export async function handle(req: Request): Promise<Response> {
     if (p === '/api/register-shop' && M === 'POST') {
       const b = await req.json().catch(() => ({}));
       const ipKey = 'rs:' + clientInfo(req).ip;
-      const n = (await pipe([['INCR', ipKey], ['EXPIRE', ipKey, 3600]]))[0] as number;
+      const n = await hit(ipKey, 3600);
       if (n > 10) throw new HttpError(429, 'Juda ko‘p urinish. Birozdan so‘ng qayta urinib ko‘ring.');
       const code = String(b.code ?? '').trim().toUpperCase();
       const t = m.tenants.find(y => (y.joinCode ?? '').toUpperCase() === code && code);
@@ -425,7 +454,7 @@ export async function handle(req: Request): Promise<Response> {
       const nm = await saveMain(async mm => {
         const me = mm.users.find(y => y.id === u.id)!;
         if (b.name !== undefined) { if (!String(b.name).trim()) throw bad('Ismni kiriting'); me.name = String(b.name).trim().slice(0, 60); }
-        if (b.avatar !== undefined) me.avatar = b.avatar ? String(b.avatar).slice(0, 300_000) : undefined;
+        if (b.avatar !== undefined) me.avatar = await putAvatar(b.avatar, me.avatar);
         if (b.newPassword) { if (!checkPass(String(b.oldPassword ?? ''), me.pass)) throw bad('Eski parol noto‘g‘ri'); if (String(b.newPassword).length < 6) throw bad('Parol kamida 6 belgi'); me.pass = hashPass(String(b.newPassword)); }
         mm.usersVer++;
       });
@@ -435,6 +464,7 @@ export async function handle(req: Request): Promise<Response> {
     if (p === '/api/logout' && M === 'POST') { await audit(u.id, 'logout', s.impersonatedBy ? 'ko‘rish rejimi' : '', u.tenantId ?? undefined); await pipe([['DEL', 'sess:' + s.token], ['SREM', 'usess:' + u.id, s.token]]); return json(200, { ok: true }); }
 
     if (p === '/api/users' && M === 'GET') {
+      const va = ((await cmd('HGETALL', 'appv')) as string[] | null) ?? [], vers: Record<string, string> = {}; for (let i = 0; i < va.length; i += 2) vers[va[i]] = va[i + 1];
       const seenAll = (await cmd('HGETALL', 'seen')) as string[] | null; const seen: Record<string, number> = {};
       for (let i = 0; seenAll && i < seenAll.length; i += 2) seen[seenAll[i]] = Number(seenAll[i + 1]);
       let list: UserRec[];
@@ -442,7 +472,7 @@ export async function handle(req: Request): Promise<Response> {
       else if (u.role === 'admin') list = m.users.filter(y => y.tenantId === u.tenantId && y.id !== u.id);
       else list = m.users.filter(y => y.tenantId === u.tenantId && y.id !== u.id && (canDm(u, y) || y.role === 'courier' || y.role === 'admin'));
       const show = u.role === 'admin' || u.role === 'root';
-      return json(200, list.map(y => ({ ...pub(y), lastSeen: seen[y.id], phone: show || y.role === 'admin' || y.role === 'courier' ? y.phone : '', avatar: show || y.role === 'admin' ? y.avatar : undefined, online: Date.now() - (seen[y.id] ?? 0) < ONLINE_MS, canChat: u.role === 'root' ? true : canDm(u, y) })));
+      return json(200, list.map(y => ({ ...pub(y), lastSeen: seen[y.id], app: vers[y.id], phone: show || y.role === 'admin' || y.role === 'courier' ? y.phone : '', avatar: show || y.role === 'admin' ? pub(y).avatar : undefined, online: Date.now() - (seen[y.id] ?? 0) < ONLINE_MS, canChat: u.role === 'root' ? true : canDm(u, y) })));
     }
     if (p === '/api/users' && M === 'POST') {
       need(u, 'admin', 'root');
@@ -461,7 +491,7 @@ export async function handle(req: Request): Promise<Response> {
         if (!String(b.name ?? '').trim()) throw bad('Ismni kiriting');
         if (role === 'market' && !b.shopId) throw bad('Do‘konni tanlang (avval “Do‘konlar” bo‘limida yarating)');
         const limit = TARIFFS[t.tariff]?.users ?? 1000;
-        if (u.role !== 'root' && mm.users.filter(y => y.tenantId === tid && y.active).length >= limit) throw bad(`Tarif chegarasi: ${limit} ta foydalanuvchi. Tarifni oshiring.`);
+        if (u.role !== 'root' && role !== 'market' && mm.users.filter(y => y.tenantId === tid && y.active && y.role !== 'market').length >= limit) throw bad(`Tarif chegarasi: ${limit} ta foydalanuvchi. Tarifni oshiring.`);
         created = { id: 'u_' + rid(12), phone, name: String(b.name).trim(), role, tenantId: tid, pass: hashPass(String(b.password)), active: true, shopId: role === 'market' ? String(b.shopId) : undefined, shopIds: role === 'market' ? [String(b.shopId)] : undefined, createdAt: Date.now() };
         mm.users.push(created); mm.usersVer++;
       });
@@ -470,7 +500,7 @@ export async function handle(req: Request): Promise<Response> {
     }
     if ((x = p.match(/^\/api\/users\/([\w-]+)$/)) && M === 'PATCH') {
       const b = await req.json(); let target!: UserRec; let kick = false;
-      await saveMain(mm => {
+      await saveMain(async mm => {
         target = mm.users.find(y => y.id === x![1])!;
         const actor = mm.users.find(y => y.id === u.id)!;
         if (!target || !canManage(actor, target)) throw new HttpError(403, 'Ruxsat yo‘q');
@@ -478,13 +508,14 @@ export async function handle(req: Request): Promise<Response> {
         if (b.phone !== undefined) { const ph = normPhone(b.phone); if (!validPhone(ph)) throw bad('Telefon raqamni to‘liq kiriting'); if (mm.users.some(y => y.phone === ph && y.id !== target.id)) throw bad('Bu raqam band'); target.phone = ph; }
         if (b.password) { if (String(b.password).length < 6) throw bad('Parol kamida 6 belgi'); target.pass = hashPass(String(b.password)); kick = true; }
         if (b.active !== undefined) { target.active = !!b.active; if (!target.active) kick = true; }
-        if (b.avatar !== undefined) target.avatar = b.avatar || undefined;
+        if (b.avatar !== undefined) target.avatar = await putAvatar(b.avatar, target.avatar);
         if (b.shopId !== undefined && target.role === 'market') { target.shopId = String(b.shopId); if (!myShops(target).includes(target.shopId)) target.shopIds = [...myShops(target), target.shopId].slice(-4); }
         if (b.role !== undefined && actor.role === 'root' && ['admin', 'worker', 'courier', 'market'].includes(b.role) && target.role !== 'root') { target.role = b.role; kick = true; }
         if (b.tenantId !== undefined && actor.role === 'root' && mm.tenants.some(t => t.id === b.tenantId)) { target.tenantId = b.tenantId; kick = true; }
         mm.usersVer++;
       });
       if (kick) await dropSessions(target.id);
+      if (b.active === false) await cancelOrders(m, target);
       await audit(u.id, 'user.update', `${target.phone} ${Object.keys(b).filter(k => k !== 'password' && k !== 'avatar').join(',')}${b.password ? ',parol' : ''}`, target.tenantId ?? undefined);
       return json(200, { user: pub(target) });
     }
@@ -583,7 +614,7 @@ export async function handle(req: Request): Promise<Response> {
       if ((x = p.match(/^\/api\/root\/users\/([\w-]+)$/)) && M === 'DELETE') {
         let gone!: UserRec;
         await saveMain(mm => { const i = mm.users.findIndex(y => y.id === x![1]); if (i < 0 || mm.users[i].role === 'root') throw bad('Topilmadi'); gone = mm.users[i]; mm.users.splice(i, 1); mm.usersVer++; });
-        await dropSessions(gone.id); await audit(u.id, 'user.delete', `${gone.name} ${gone.phone}`, gone.tenantId ?? undefined);
+        await dropSessions(gone.id); await cancelOrders(m, gone); await audit(u.id, 'user.delete', `${gone.name} ${gone.phone}`, gone.tenantId ?? undefined);
         return json(200, { ok: true });
       }
       if ((x = p.match(/^\/api\/root\/tenants\/([\w-]+)$/)) && M === 'DELETE') {

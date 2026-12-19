@@ -6,7 +6,7 @@ import { db, saveMain, audit, newTenant, tenantLog, backupPath, rid, DATA, type 
 import { hashPass, checkPass, normPhone, validPhone, pub, newSession, sessionUser, accessError, tenantOf, findByLogin, dropSessions } from './auth.ts';
 import { billing, payExtend, DAY } from '../shared/billing.ts';
 import { TARIFFS, type Role, type Tariff } from '../shared/types.ts';
-import { isOnline, onlineIds, kickUser, kickTenant, pushRelease, pushBilling, pushUsers, canDm, lastLocs, clientCount } from './hub.ts';
+import { isOnline, onlineIds, kickUser, cancelOrders, appVers, kickTenant, pushRelease, pushBilling, pushUsers, canDm, lastLocs, clientCount } from './hub.ts';
 import { status as tunnel, register, restartTunnel, lanIps } from './tunnel.ts';
 import { totalDebt } from '../shared/reducer.ts';
 
@@ -100,7 +100,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
       // Tunnel orqali kelganda haqiqiy IP Cloudflare sarlavhasida bo'ladi
       const loop = /^(::1|127\.|::ffff:127\.)/.test(String(req.socket.remoteAddress));
       const ip = (loop && (req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim())) || req.socket.remoteAddress;
-      const key = String(ip) + '|' + String(b.phone).trim().toLowerCase();
+      const key = String(ip) + '|' + (findByLogin(b.phone)?.id ?? normPhone(b.phone).slice(0, 40));
       if (loginTries.size > 5000) for (const [k, v] of loginTries) if (v.until < Date.now()) loginTries.delete(k);
       const lt = loginTries.get(key);
       if (lt && lt.until > Date.now()) throw new HttpError(429, `Ko‘p urinish. ${Math.ceil((lt.until - Date.now()) / 1000)} soniyadan so‘ng qayta urinib ko‘ring.`);
@@ -143,7 +143,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
       else if (u.role === 'admin') list = db.users.filter(x => x.tenantId === u.tenantId && x.id !== u.id);
       else list = db.users.filter(x => x.tenantId === u.tenantId && x.id !== u.id && (canDm(u, x) || x.role === 'courier' || x.role === 'admin'));
       const showPhone = u.role === 'admin' || u.role === 'root';
-      return json(res, 200, list.map(x => ({ ...pub(x), phone: showPhone ? x.phone : (x.role === 'admin' || x.role === 'courier' ? x.phone : ''), avatar: showPhone || x.role === 'admin' ? x.avatar : undefined, online: isOnline(x.id), canChat: u.role === 'root' ? true : canDm(u, x) })));
+      return json(res, 200, list.map(x => ({ ...pub(x), phone: showPhone ? x.phone : (x.role === 'admin' || x.role === 'courier' ? x.phone : ''), avatar: showPhone || x.role === 'admin' ? x.avatar : undefined, online: isOnline(x.id), app: appVers.get(x.id), canChat: u.role === 'root' ? true : canDm(u, x) })));
     }
     if (p === '/api/users' && M === 'POST') {
       need(u, 'admin', 'root');
@@ -159,7 +159,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
       if (!String(b.name ?? '').trim()) throw bad('Ismni kiriting');
       if (role === 'market' && !b.shopId) throw bad('Do‘konni tanlang (avval “Do‘konlar” bo‘limida yarating)');
       const limit = TARIFFS[t.tariff]?.users ?? 1000;
-      if (db.users.filter(x => x.tenantId === tid && x.active).length >= limit) throw bad(`Tarif chegarasi: ${limit} ta foydalanuvchi. Tarifni oshiring.`);
+      if (role !== 'market' && db.users.filter(x => x.tenantId === tid && x.active && x.role !== 'market').length >= limit) throw bad(`Tarif chegarasi: ${limit} ta foydalanuvchi. Tarifni oshiring.`);
       const nu: UserRec = { id: 'u_' + rid(12), phone, name: String(b.name).trim(), role, tenantId: tid, pass: hashPass(String(b.password)), active: true, shopId: role === 'market' ? String(b.shopId) : undefined, createdAt: Date.now() };
       db.users.push(nu); saveMain(); audit(u.id, 'user.create', `${role} ${phone}`, tid); pushUsers(tid);
       return json(res, 200, { user: pub(nu) });
@@ -174,7 +174,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse) {
         target.phone = ph;
       }
       if (b.password) { if (String(b.password).length < 6) throw bad('Parol kamida 6 belgi'); target.pass = hashPass(String(b.password)); dropSessions(target.id); kickUser(target.id, 'Parol o‘zgartirildi. Qayta kiring.'); }
-      if (b.active !== undefined) { target.active = !!b.active; if (!target.active) { dropSessions(target.id); kickUser(target.id, 'Akkaunt o‘chirildi'); } }
+      if (b.active !== undefined) { target.active = !!b.active; if (!target.active) { cancelOrders(target); dropSessions(target.id); kickUser(target.id, 'Akkaunt o‘chirildi'); } }
       if (b.avatar !== undefined) target.avatar = b.avatar || undefined;
       if (b.shopId !== undefined && target.role === 'market') target.shopId = String(b.shopId);
       saveMain(); audit(u.id, 'user.update', `${target.phone} ${Object.keys(b).filter(k => k !== 'password' && k !== 'avatar').join(',')}${b.password ? ',parol' : ''}`, target.tenantId ?? undefined);

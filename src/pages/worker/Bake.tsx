@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useEngine } from '../../lib/engine.ts';
+import { go } from '../../ui/store.ts';
 import { Page, Card, Field, MoneyInput, NumInput, Seg, Empty, cx } from '../../ui/kit.tsx';
 import { breadsOf, materialsOf, describe } from '../../lib/sel.ts';
 import { som, num, time } from '../../lib/format.ts';
@@ -32,16 +33,17 @@ export function BakeForm({ onDone }: { onDone?: () => void }) {
   const breads = breadsOf(s);
   const [bread, setBread] = useState(breads[0]?.id ?? '');
   const [qty, setQty] = useState<number | ''>('');
-  const [baker, setBaker] = useState('');
+  const [baker, setBaker] = useState(''); const [give, setGive] = useState(false);
   const b = s.breads[bread];
   const workers = e.users.filter(u => u.role === 'worker');
   if (!breads.length) return <Empty title="Non turlari yo‘q" text="Admin “Ombor → Turlar” da qo‘shadi" />;
   const save = () => {
     if (!qty) return e.toast('Qancha non pishganini kiriting', 'err');
-    if (e.emit({ type: 'bake.add', breadId: bread, qty: Number(qty), bakerId: baker || undefined })) { e.toast(`${b?.name}: +${qty} ✓`); setQty(''); onDone?.(); }
+    if (e.emit({ type: 'bake.add', breadId: bread, qty: Number(qty), bakerId: baker || undefined })) { e.toast(`${b?.name}: +${qty} ✓`); setQty(''); setGive(true); onDone?.(); }
   };
   return (
     <div className="space-y-3">
+      {give && e.couriers().length > 0 && <div className="rounded-2xl bg-base-200 p-3"><div className="font-bold text-sm mb-2">Kimga berasiz?</div><div className="flex flex-wrap gap-2">{e.couriers().map(c => <button key={c.id} className="btn btn-primary h-12" onClick={() => go('load/' + c.id)}>{c.name}</button>)}<button className="btn btn-ghost h-12" onClick={() => setGive(false)}>Keyinroq</button></div></div>}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
         {breads.map(x => <button key={x.id} onClick={() => setBread(x.id)} className={cx('rounded-2xl p-3 text-left border-2 tap', bread === x.id ? 'border-primary bg-primary/8' : 'border-base-300')}>
           <div className="flex items-center gap-2"><span className="size-3 rounded-full" style={{ background: x.color }} /><span className="font-bold truncate">{x.name}</span></div>

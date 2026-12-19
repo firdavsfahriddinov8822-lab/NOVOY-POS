@@ -16,7 +16,7 @@ export default function Audit() {
     <Page title="Audit" sub="Tizimdagi muhim amallar">
       <label className="input"><Search size={18} className="opacity-50" /><input placeholder="Qidirish…" value={q} onChange={x => setQ(x.target.value)} /></label>
       <Card pad={false}>{list.length ? <div className="divide-y divide-base-300/60">{list.slice(0, 300).map((r, i) => (
-        <div key={i} className="px-4 py-2.5 flex gap-3"><div className="grow min-w-0"><div className={'font-bold text-sm' + (r.action === 'login.fail' ? ' text-error' : '')}>{A[r.action] ?? r.action} <span className="font-semibold opacity-60">· {r.who}</span></div><div className="text-xs opacity-60 truncate">{r.tenant && `${r.tenant} · `}{r.detail}</div>{r.ip && <div className="text-[11px] num opacity-50 truncate">🌐 {r.ip}{r.city && ` · ${r.city}`}{r.dev && ` · ${r.dev}`}</div>}</div><span className="text-xs num opacity-50 whitespace-nowrap">{dt(r.ts)}</span></div>
+        <div key={i} className="px-4 py-2.5 flex gap-3"><div className="grow min-w-0"><div className={'font-bold text-sm' + (r.action === 'login.fail' ? ' text-error' : '')}>{A[r.action] ?? r.action} <span className="font-semibold opacity-60">· {r.who}</span></div><div className="text-xs opacity-60 truncate">{r.tenant && `${r.tenant} · `}{r.detail}</div>{r.ip && <div className="text-xs num opacity-50 truncate">🌐 {r.ip}{r.city && ` · ${r.city}`}{r.dev && ` · ${r.dev}`}</div>}</div><span className="text-xs num opacity-50 whitespace-nowrap">{dt(r.ts)}</span></div>
       ))}</div> : <Empty title="Yozuv yo‘q" />}</Card>
     </Page>
   );

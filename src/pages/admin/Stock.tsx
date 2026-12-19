@@ -17,7 +17,7 @@ export default function Stock() {
   const [editM, setEditM] = useState<Partial<Material> | null>(null);
   const breads = breadsOf(s), mats = materialsOf(s);
   const couriers = e.couriers();
-  const moves = e.history().filter(x => ['bake.add', 'material.in', 'stock.out', 'courier.load', 'courier.unload'].includes(x.type)).slice(-80).reverse();
+  const moves = e.history().filter(x => ['bake.add', 'material.in', 'stock.out', 'courier.load', 'courier.unload', 'move.offer', 'move.answer'].includes(x.type)).slice(-80).reverse();
 
   return (
     <Page title="Ombor" sub="Qoldiqlar yozuvlardan hisoblanadi — qo‘lda o‘zgartirilmaydi" wide actions={<>
@@ -26,16 +26,16 @@ export default function Stock() {
       <button className="btn btn-sm btn-primary" onClick={() => setAct('bake')}><Flame size={16} />Non pishdi</button></>}>
       <Seg value={tab} onChange={setTab} items={[['bread', 'Tayyor non'], ['mat', 'Xom ashyo'], ['types', 'Turlar va retsept'], ['moves', 'Harakatlar']]} />
 
-      {tab === 'bread' && (breads.length ? <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">{breads.map(b => {
+      {tab === 'bread' && (breads.length ? <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">{breads.map(b => {
         const st = s.stock[b.id] ?? 0, rs = reserved(s, b.id);
         const inCars = couriers.reduce((a, c) => a + (s.courierStock[c.id]?.[b.id] ?? 0), 0);
         return (
           <div key={b.id} className="panel p-4">
             <div className="flex items-center gap-3"><span className="size-10 rounded-xl grid place-items-center text-white font-extrabold" style={{ background: b.color }}>{b.name[0]}</span><div className="grow"><div className="font-extrabold">{b.name}</div><div className="text-xs opacity-60 num">{som(b.price)} so‘m · tannarx {som(breadCost(s, b.id))}</div></div></div>
             <div className="grid grid-cols-3 gap-2 mt-3 text-center">
-              <div className="rounded-xl bg-base-200 py-2"><div className={cx('num text-xl font-extrabold', st < b.minStock && 'text-error')}>{som(st)}</div><div className="text-[10.5px] opacity-60 font-semibold">Sexda</div></div>
-              <div className="rounded-xl bg-base-200 py-2"><div className="num text-xl font-extrabold">{som(inCars)}</div><div className="text-[10.5px] opacity-60 font-semibold">Mashinalarda</div></div>
-              <div className="rounded-xl bg-base-200 py-2"><div className="num text-xl font-extrabold text-warning">{som(rs)}</div><div className="text-[10.5px] opacity-60 font-semibold">Bron</div></div>
+              <div className="rounded-xl bg-base-200 py-2"><div className={cx('num text-xl font-extrabold', st < b.minStock && 'text-error')}>{som(st)}</div><div className="text-xs opacity-60 font-semibold">Sexda</div></div>
+              <div className="rounded-xl bg-base-200 py-2"><div className="num text-xl font-extrabold">{som(inCars)}</div><div className="text-xs opacity-60 font-semibold">Mashinalarda</div></div>
+              <div className="rounded-xl bg-base-200 py-2"><div className="num text-xl font-extrabold text-warning">{som(rs)}</div><div className="text-xs opacity-60 font-semibold">Bron</div></div>
             </div>
           </div>
         );
@@ -52,7 +52,7 @@ export default function Stock() {
         {Object.keys(s.supplierDebt).length > 0 && <div className="p-4 border-t border-base-300"><div className="font-extrabold text-sm mb-2">Yetkazib beruvchilarga qarz</div>{Object.entries(s.supplierDebt).map(([k, v]) => <div key={k} className="flex justify-between text-sm py-1"><span>{k}</span><span className="num font-bold text-error">{som(v)} so‘m</span></div>)}</div>}
       </Card> : <Card><Empty title="Xom ashyo turlari yo‘q" text="“Turlar” bo‘limida qo‘shing" action={<button className="btn btn-primary btn-sm" onClick={() => setEditM({})}><Plus size={16} />Qo‘shish</button>} /></Card>)}
 
-      {tab === 'types' && <div className="grid lg:grid-cols-2 gap-4">
+      {tab === 'types' && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card title="Non turlari" action={<button className="btn btn-xs btn-primary" onClick={() => setEditB({})}><Plus size={14} />Yangi</button>}>
           {breads.length ? <div className="divide-y divide-base-300/60">{breads.map(b => <div key={b.id} className="flex items-center gap-3 py-2.5">
             <span className="size-3 rounded-full" style={{ background: b.color }} /><div className="grow min-w-0"><div className="font-bold">{b.name}</div><div className="text-xs opacity-60 num">{som(b.price)} so‘m · min {b.minStock}{b.recipe.length ? ` · retsept: ${b.recipe.length} xil` : ''}{b.pieceRate ? ` · ishbay ${som(b.pieceRate)}` : ''}</div></div>

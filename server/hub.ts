@@ -2,9 +2,10 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { IncomingMessage, Server } from 'node:http';
 import { db, tenantLog, appendEvent, appendChat, saveMain, rid, type UserRec, type Session } from './db.ts';
 import { sessionUser, accessError, pub, tenantOf } from './auth.ts';
-import { authorize, validate, visibleTo, available, BizError, emptyState, type Actor } from '../shared/reducer.ts';
+import { cleanEvent, orderLimit } from '../shared/guard.ts';
+import { authorize, validate, viewFor, sanitize, canReverse, available, BizError, type Actor } from '../shared/reducer.ts';
 import { billing } from '../shared/billing.ts';
-import type { BizEvent, BizState, ChatMsg } from '../shared/types.ts';
+import type { BizEvent, ChatMsg } from '../shared/types.ts';
 
 interface Client { ws: WebSocket; u: UserRec; s: Session; actor: Actor; alive: boolean }
 const clients = new Set<Client>();
@@ -15,21 +16,6 @@ const send = (c: Client, m: unknown) => { if (c.ws.readyState === WebSocket.OPEN
 const actorOf = (u: UserRec): Actor => ({ id: u.id, role: u.role, shopId: u.shopId, shopIds: (u as any).shopIds });
 export const isOnline = (userId: string) => [...clients].some(c => c.u.id === userId);
 export const onlineIds = () => [...new Set([...clients].map(c => c.u.id))];
-
-/** Do'kon uchun qisqartirilgan holat (boshqa do'konlar ko'rinmaydi). */
-export function sanitize(s: BizState, a: Actor): BizState {
-  if (a.role !== 'market') return s;
-  const shopId = a.shopId ?? '-';
-  const o = emptyState();
-  o.settings = { ...emptyState().settings, name: s.settings.name, phone: s.settings.phone };
-  o.breads = Object.fromEntries(Object.entries(s.breads).map(([k, b]) => [k, { ...b, cost: undefined, recipe: [], pieceRate: 0, price: s.shops[shopId]?.prices?.[k] || b.price }]));
-  if (s.shops[shopId]) o.shops[shopId] = s.shops[shopId];
-  o.orders = Object.fromEntries(Object.entries(s.orders).filter(([, x]) => x.shopId === shopId));
-  if (s.shopDebt[shopId]) o.shopDebt[shopId] = s.shopDebt[shopId];
-  if (s.shopLedger[shopId]) o.shopLedger[shopId] = s.shopLedger[shopId];
-  o.lastSeq = s.lastSeq;
-  return o;
-}
 
 // ---------------- Chat qoidalari ----------------
 export function chatMembers(chat: string): string[] {
@@ -107,33 +93,51 @@ export function pushBilling(tenantId: string) {
 export function pushUsers(tenantId: string) { forTenant(tenantId, () => ({ t: 'users' })); }
 
 // ---------------- Xabarlarni qayta ishlash ----------------
+/** Yozuv serverga qachon yetib kelgani: oflayn yozuv va uning bekori ketma-ket keladi */
+/** Xodim telefonidagi ilova versiyasi */
+export const appVers = new Map<string, string>();
+const received = new Map<string, number>();
 function handleEvent(c: Client, raw: BizEvent) {
   const tid = c.u.tenantId;
   if (!tid) return send(c, { t: 'reject', id: raw?.id, error: 'Ruxsat yo‘q' });
   const l = tenantLog(tid);
-  const e = { ...raw, by: c.u.id } as BizEvent; delete (e as { seq?: number }).seq;
-  if (typeof e.id !== 'string' || !e.id || typeof e.type !== 'string') return send(c, { t: 'reject', id: raw?.id, error: 'Noto‘g‘ri yozuv' });
+  let e: BizEvent;
+  try { e = cleanEvent({ ...raw, by: c.u.id }); } catch (x) { return send(c, { t: 'reject', id: raw?.id, error: (x as Error).message }); }
   if (l.ids.has(e.id)) { const ex = l.tail.find(x => x.id === e.id); return send(c, { t: 'events', events: ex ? [ex] : [] }); }
   const now = Date.now();
-  if (!Number.isFinite(e.ts) || e.ts > now + 5 * 60_000) e.ts = now;
-  const err = authorize(c.actor, e, l.state);
+  if (e.ts > now + 5 * 60_000) e.ts = now;
+  const err = authorize(c.actor, e, l.state) ?? (c.u.role === 'market' ? orderLimit(e, l.state, now) : null);
   if (err) return send(c, { t: 'reject', id: e.id, error: err });
   if (e.type === 'reverse') {
     const target = l.tail.find(x => x.id === e.eventId);
     if (!target || target.type === 'reverse') return send(c, { t: 'reject', id: e.id, error: 'Bu yozuvni bekor qilib bo‘lmaydi' });
-    if (now - target.ts > 7 * 86_400_000) return send(c, { t: 'reject', id: e.id, error: '7 kundan eski yozuvni bekor qilib bo‘lmaydi' });
+    const no = canReverse(c.actor, e, target, now, now - (received.get(target.id) ?? 0) < 60_000); if (no) return send(c, { t: 'reject', id: e.id, error: no });
   }
   try { validate(l.state, e); } catch (x) {
     // Oflayn bajarilgan haqiqiy amal (yetkazish, savdo...) — qoldiq salbiy bo'lsa ham qabul qilinadi
     const offline = now - e.ts > 60_000;
-    const factual = !['order.create', 'order.assign', 'order.cancel', 'reverse', 'bread.upsert', 'material.upsert', 'shop.upsert'].includes(e.type);
+    const factual = !['shop.locate', 'move.answer', 'move.ack', 'order.create', 'order.assign', 'order.cancel', 'reverse', 'bread.upsert', 'material.upsert', 'shop.upsert'].includes(e.type);
     if (!(x instanceof BizError) || !(offline && factual)) return send(c, { t: 'reject', id: e.id, error: (x as Error).message });
+    e.late = (x as Error).message;
   }
-  e.seq = ++l.seq;
+  if (!e.late && now - e.ts > 72 * 3600_000) e.late = '72 soatdan keyin yuborilgan';
+  e.seq = ++l.seq; received.set(e.id, now);
+  if (received.size > 5000) for (const [k, t] of received) if (now - t > 60_000) received.delete(k);
   appendEvent(tid, e);
-  forTenant(tid, k => visibleTo(k.actor, e, l.state) ? { t: 'events', events: [e] } : null);
+  forTenant(tid, k => { const v = viewFor(k.actor, e, l.state); return v && { t: 'events', events: [v] }; });
   const am = availMsg(tid);
   forTenant(tid, k => k.u.role === 'market' ? am : null);
+}
+
+/** Akkaunt yopilsa, u bergan ochiq zakazlar bekor bo'ladi */
+export function cancelOrders(u: UserRec) {
+  const tid = u.tenantId; if (u.role !== 'market' || !tid) return;
+  const l = tenantLog(tid);
+  for (const o of Object.values(l.state.orders)) if (o.by === u.id && (o.status === 'new' || o.status === 'assigned')) {
+    const e = { type: 'order.cancel', orderId: o.id, reason: 'Akkaunt yopildi', id: 'ban_' + rid(12), ts: Date.now(), by: u.id, seq: ++l.seq } as BizEvent;
+    appendEvent(tid, e);
+    forTenant(tid, k => { const v = viewFor(k.actor, e, l.state); return v && { t: 'events', events: [v] }; });
+  }
 }
 
 function handleChat(c: Client, m: ChatMsg) {
@@ -158,9 +162,9 @@ function sync(c: Client, since: number, chatSince: number) {
   }
   const tid = c.u.tenantId!; const l = tenantLog(tid);
   if (since < l.baseSeq || since > l.seq) {
-    send(c, { t: 'snapshot', base: sanitize(l.base, c.actor), baseSeq: l.baseSeq, events: l.tail.filter(e => visibleTo(c.actor, e, l.state)) });
+    send(c, { t: 'snapshot', base: sanitize(l.base, c.actor), baseSeq: l.baseSeq, events: l.tail.map(e => viewFor(c.actor, e, l.state)).filter(Boolean) });
   } else {
-    const ev = l.tail.filter(e => e.seq! > since && visibleTo(c.actor, e, l.state));
+    const ev = l.tail.filter(e => e.seq! > since).map(e => viewFor(c.actor, e, l.state)).filter(Boolean);
     send(c, { t: 'events', events: ev, upTo: l.seq });
   }
   const mine = l.chat.filter(m => m.seq! > chatSince && chatMembers(m.chat).includes(c.u.id));
@@ -178,7 +182,7 @@ function onMessage(c: Client, data: string) {
   try { m = JSON.parse(data); } catch { return; }
   switch (m.t) {
     case 'ping': return send(c, { t: 'pong', ts: Date.now() });
-    case 'sync': return sync(c, Number(m.since) || 0, Number(m.chatSince) || 0);
+    case 'sync': if (typeof m.app === 'string' && /^[\d.]{1,12}$/.test(m.app)) appVers.set(c.u.id, m.app); return sync(c, Number(m.since) || 0, Number(m.chatSince) || 0);
     case 'event': return handleEvent(c, m.e);
     case 'chat': return handleChat(c, m.m);
     case 'loc': {

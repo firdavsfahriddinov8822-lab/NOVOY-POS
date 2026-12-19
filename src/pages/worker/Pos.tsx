@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useEngine } from '../../lib/engine.ts';
 import { Page, Sheet, Field, MoneyInput, Empty, Stepper, cx } from '../../ui/kit.tsx';
+import { coverShort } from '../../lib/short.ts';
 import { breadsOf } from '../../lib/sel.ts';
 import { som, words, dt } from '../../lib/format.ts';
 import type { BizEvent, Line, PayMethod } from '../../../shared/types.ts';
@@ -19,47 +20,47 @@ export default function Pos() {
   const count = items.reduce((a, i) => a + i.qty, 0);
   const addOne = (id: string) => setCart(c => ({ ...c, [id]: (c[id] ?? 0) + 1 }));
 
-  const cartBox = (
+  const cartBox = (inSheet = false) => (
     <div className="flex flex-col h-full">
       <div className="flex items-center justify-between mb-2"><h3 className="font-extrabold">Savat</h3>{count > 0 && <button className="btn btn-ghost btn-xs text-error" onClick={() => setCart({})}><Trash2 size={14} />Tozalash</button>}</div>
       <div className="grow overflow-y-auto scroll-thin divide-y divide-base-300/60 -mx-1 px-1">
         {items.length ? items.map(i => (
           <div key={i.breadId} className="flex items-center gap-2 py-2.5">
             <div className="grow min-w-0"><div className="font-bold text-sm truncate">{s.breads[i.breadId]?.name}</div><div className="text-xs opacity-60 num">{som(i.price)} × {i.qty} = <b>{som(i.price * i.qty)}</b></div></div>
-            <Stepper value={i.qty} max={s.settings.allowNegative ? undefined : Math.max(s.stock[i.breadId] ?? 0, 0)} onChange={v => setCart(c => ({ ...c, [i.breadId]: v }))} />
+            <Stepper value={i.qty} onChange={v => setCart(c => ({ ...c, [i.breadId]: v }))} />
           </div>
         )) : <div className="text-sm opacity-50 text-center py-8">Nonni bosing — savatga tushadi</div>}
       </div>
       <div className="pt-3 border-t border-base-300 mt-2">
         <div className="flex justify-between items-end mb-3"><span className="font-bold opacity-60">JAMI · {count} dona</span><span className="num text-2xl font-extrabold">{som(total)} <span className="text-sm opacity-50">so‘m</span></span></div>
-        <button className="btn btn-primary btn-lg w-full rounded-2xl" disabled={!count} onClick={() => setPay(true)}>To‘lov</button>
+        {!inSheet && <button className="btn btn-primary btn-lg w-full rounded-2xl" disabled={!count} onClick={() => setPay(true)}>To‘lov</button>}
       </div>
     </div>
   );
 
   return (
     <Page title="Kassa" sub="Novvoyxonadan to‘g‘ridan-to‘g‘ri sotish" wide>
-      <div className="grid lg:grid-cols-[1fr_360px] gap-4 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-4 items-start">
         <div className="space-y-3">
           <label className="input"><Search size={18} className="opacity-50" /><input placeholder="Non qidirish…" value={q} onChange={x => setQ(x.target.value)} /></label>
           {breads.length ? <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
             {breads.map(b => {
               const st = s.stock[b.id] ?? 0, inCart = cart[b.id] ?? 0;
               return (
-                <button key={b.id} onClick={() => addOne(b.id)} disabled={st - inCart <= 0 && !s.settings.allowNegative}
+                <button key={b.id} onClick={() => addOne(b.id)}
                   className={cx('panel p-3.5 text-left tap relative overflow-hidden disabled:opacity-45', inCart && 'ring-2 ring-primary')}>
                   <div className="absolute inset-x-0 top-0 h-1.5" style={{ background: b.color }} />
                   <div className="size-11 rounded-2xl grid place-items-center text-white font-extrabold text-lg mb-2.5" style={{ background: b.color }}>{b.name[0]}</div>
                   <div className="font-extrabold leading-tight truncate">{b.name}</div>
                   <div className="num font-extrabold text-lg mt-1 text-primary">{som(b.price)}</div>
-                  <div className={cx('text-xs num font-semibold', st <= b.minStock ? 'text-error' : 'opacity-55')}>{st - inCart} dona</div>
+                  <div className={cx('text-xs num font-semibold', st <= b.minStock ? 'text-error' : 'opacity-55')}>{st - inCart < 0 ? `${inCart - st} ta pishgani yozilmagan` : `${st - inCart} dona`}</div>
                   {inCart > 0 && <span className="absolute top-3 right-3 badge badge-primary font-extrabold num">{inCart}</span>}
                 </button>
               );
             })}
           </div> : <div className="panel"><Empty title="Mahsulot yo‘q" text="Admin non turlarini qo‘shadi" /></div>}
         </div>
-        <div className="hidden lg:block panel p-4 sticky top-6 h-[calc(100dvh-140px)]">{cartBox}</div>
+        <div className="hidden lg:block panel p-4 sticky top-6 h-[calc(100dvh-140px)]">{cartBox()}</div>
       </div>
       {count > 0 && (
         <div className="lg:hidden fixed inset-x-0 bottom-[64px] z-20 px-4 pb-3 safe-b">
@@ -68,7 +69,7 @@ export default function Pos() {
           </button>
         </div>
       )}
-      <PaySheet open={pay} onClose={() => setPay(false)} items={items} total={total} cart={cartBox}
+      <PaySheet open={pay} onClose={() => setPay(false)} items={items} total={total} cart={cartBox(true)}
         onDone={ev => { setCart({}); setPay(false); setReceipt(ev); }} />
       <Receipt ev={receipt} onClose={() => setReceipt(null)} />
     </Page>
@@ -87,8 +88,9 @@ function PaySheet({ open, onClose, items, total, onDone, cart }: { open: boolean
   const change = method === 'cash' && mode === 'full' && given !== '' ? Number(given) - net : 0;
   const customers = useMemo(() => Object.keys(e.state.customerDebt), [e.ver]);
   const quick = [net, Math.ceil(net / 5000) * 5000, Math.ceil(net / 10000) * 10000, Math.ceil(net / 50000) * 50000].filter((v, i, a) => v >= net && a.indexOf(v) === i).slice(0, 4);
-  const submit = () => {
+  const submit = async () => {
     if (mode === 'full' && method === 'cash' && given !== '' && Number(given) < net) return e.toast('Berilgan pul yetmaydi — “Qisman” ni tanlang', 'err');
+    if (!(await coverShort(items))) return;
     const ev = e.emit({ type: 'sale.create', items, paid, method: mode === 'debt' ? 'debt' : method, customer: customer.trim() || undefined, discount: Number(discount) || undefined }, true);
     if (ev) { onDone(ev); setGiven(''); setCustomer(''); setMode('full'); setDiscount(''); }
   };
@@ -132,12 +134,12 @@ function Receipt({ ev, onClose }: { ev: BizEvent | null; onClose: () => void }) 
         {ev.discount ? <div className="flex justify-between"><span>Chegirma</span><span>−{som(ev.discount)}</span></div> : null}
         <div className="border-t border-dashed border-black my-2" />
         <div className="flex justify-between font-bold text-[14px]"><span>JAMI</span><span>{som(total)}</span></div>
-        <div className="text-[10.5px] italic">({words(total)} so‘m)</div>
+        <div className="text-xs italic">({words(total)} so‘m)</div>
         <div className="flex justify-between"><span>To‘landi ({PAY_LABEL[ev.method]})</span><span>{som(ev.paid)}</span></div>
         {total > ev.paid && <div className="flex justify-between"><span>Qarz{ev.customer ? ` (${ev.customer})` : ''}</span><span>{som(total - ev.paid)}</span></div>}
         <div className="border-t border-dashed border-black my-2" />
         <div className="text-center">{s.settings.receiptFooter}</div>
-        <div className="text-center text-[10px] mt-1">Kassir: {e.nameOf(ev.by)}</div>
+        <div className="text-center text-xs mt-1">Kassir: {e.nameOf(ev.by)}</div>
       </div>
     </Sheet>
   );

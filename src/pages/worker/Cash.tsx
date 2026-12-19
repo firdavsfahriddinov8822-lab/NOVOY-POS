@@ -17,7 +17,7 @@ export default function Cash() {
         <Stat label="Qo‘limdagi naqd" value={som(s.cashByUser[me.id] ?? 0)} unit="so‘m" tone="ok" />
         <Stat label="Bugungi yozuvlar" value={mine.length} />
       </div>
-      <Seg value={tab} onChange={setTab} items={[...(me.role !== 'courier' ? [['debt', 'Qarz to‘lovi'] as ['debt', string]] : []), ['out', 'Xarajat'], ['in', 'Kirim'], ['close', 'Smena']]} />
+      <Seg value={tab} onChange={setTab} items={[['debt', me.role === 'courier' ? 'Eski qarzni oldim' : 'Qarz to‘lovi'], ['out', 'Xarajat'], ['in', 'Kirim'], ['close', 'Smena']]} />
       <Card>{tab === 'close' ? <ShiftClose /> : tab === 'debt' ? <DebtPayForm /> : <CashMoveForm dir={tab} />}</Card>
       <Card title="Bugun">
         {mine.length ? <div className="divide-y divide-base-300/60">{mine.map(x => { const d = describe(x, s, id => e.nameOf(id)); return (
@@ -58,7 +58,7 @@ export function DebtPayForm({ onDone, preset }: { onDone?: () => void; preset?: 
   const save = () => { if (!key || !amt) return e.toast('Kim va qancha — kiriting', 'err'); if (e.emit({ type: 'debt.pay', target, key, amount: Number(amt), method })) { e.toast('To‘lov qabul qilindi'); setAmt(''); onDone?.(); } };
   return (
     <div className="space-y-3">
-      {!preset && <Seg value={target} onChange={t => { setTarget(t); setKey(''); }} items={[['shop', 'Do‘kon'], ['customer', 'Mijoz'], ...(e.me?.role === 'admin' ? [['supplier', 'Yetkazib beruvchi'] as ['supplier', string]] : [])]} />}
+      {!preset && e.me?.role !== 'courier' && <Seg value={target} onChange={t => { setTarget(t); setKey(''); }} items={[['shop', 'Do‘kon'], ['customer', 'Mijoz'], ...(e.me?.role === 'admin' ? [['supplier', 'Yetkazib beruvchi'] as ['supplier', string]] : [])]} />}
       <Field label={target === 'supplier' ? 'Kimga to‘lanadi' : 'Kimdan'}><select className="select" value={key} onChange={x => setKey(x.target.value)}><option value="">Tanlang</option>{options.map(([k, l, v]) => <option key={k} value={k}>{l} — {som(v)} so‘m</option>)}</select></Field>
       <Field label="Summa" hint={owed ? `Qarz: ${som(owed)} so‘m` : undefined}><MoneyInput value={amt} onChange={setAmt} placeholder={owed ? som(owed) : '0'} /></Field>
       {owed > 0 && <button className="btn btn-xs" onClick={() => setAmt(owed)}>To‘liq: {som(owed)}</button>}
@@ -80,7 +80,7 @@ function ShiftClose() {
       <Field label="Qo‘lingizdagi pulni sanang"><MoneyInput value={counted} onChange={setCounted} /></Field>
       {counted !== '' && <div className={cx('alert rounded-2xl', diff === 0 ? 'alert-success' : diff > 0 ? 'alert-info' : 'alert-error')}><span className="font-bold">{diff === 0 ? 'Hammasi to‘g‘ri ✓' : diff > 0 ? `Ortiqcha: ${som(diff)} so‘m` : `Kam: ${som(-diff)} so‘m`}</span></div>}
       <button className="btn btn-neutral w-full" onClick={save}><Lock size={16} />Smenani yopish</button>
-      <div className="text-xs opacity-55">Smena yopilgani egasiga yuboriladi. Pulni topshirish uchun admin “Moliya”da kirim qiladi.</div>
+      <div className="text-xs opacity-55">Smena yopilgani egasiga yuboriladi. Pulni egasiga bering, u “Moliya → Kimda qancha pul” da “Qabul qildim” ni bosadi. Kirim qilib yozmang, pul ikki marta hisoblanadi.</div>
     </div>
   );
 }

@@ -1,147 +1,211 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useEngine, engine } from '../../lib/engine.ts';
-import { Page, Card, Sheet, Field, MoneyInput, Stepper, Empty, Seg, cx } from '../../ui/kit.tsx';
-import { breadsOf, carTotal, openOrders, shopsOf, lines, sumQty } from '../../lib/sel.ts';
-import { priceFor } from '../../../shared/reducer.ts';
-import { som, ago } from '../../lib/format.ts';
+import { useRoute } from '../../ui/store.ts';
+import { TakeSheet, useMoves } from '../../ui/Moves.tsx';
+import { Sheet } from '../../ui/kit.tsx';
+import { carTotal, openOrders, shopsOf, lines, sumQty } from '../../lib/sel.ts';
 import { distanceM, speak, watchGps, openLocationSettings } from '../../lib/native.ts';
-import { PAY_LABEL, type Line, type Order, type PayMethod } from '../../../shared/types.ts';
-import { Navigation, CheckCircle2, MapPin, Phone, Volume2, Plus } from 'lucide-react';
-import type { Marker } from '../../ui/MapView.tsx';
+import { step, later, newArrive, type ArriveState, type Stop } from '../../../shared/arrive.ts';
+import { dayKey, type Order } from '../../../shared/types.ts';
+import { DeliverSheet, readDraft, dropDraft, type Visit } from './Deliver.tsx';
+import { MapPin, Phone, Navigation, List, CheckCircle2 } from 'lucide-react';
+import type { Pin } from '../../ui/DriveMap.tsx';
 
-const MapView = lazy(() => import('../../ui/MapView.tsx'));
+const DriveMap = lazy(() => import('../../ui/DriveMap.tsx'));
+const km = (d: number) => (d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(1) + ' km');
 
-/** Dastavchik GPS kuzatuvi — doim yoqilgan bo'lishi shart. O'chsa, ilova bloklanadi. */
+/** Dastavchik GPS kuzatuvi — o'chsa ogohlantiradi, lekin yozishni to'smaydi. */
 export function CourierTracker() {
+  const e = useEngine();
+  const [page] = useRoute();
   const last = useRef(0);
-  const [err, setErr] = useState<string | null>(null);
-  const [noFix, setNoFix] = useState(false);
   const [run, setRun] = useState(0);
   useEffect(() => {
-    setErr(null); setNoFix(false);
-    const t = setTimeout(() => { if (!engine.myLoc || Date.now() - engine.myLoc.ts > 60_000) setNoFix(true); }, 40_000);
+    const set = (x: string | null) => { if (engine.gpsError !== x) { engine.gpsError = x; engine.changed(); } };
+    engine.gpsRetry = () => { set(null); setRun(r => r + 1); };
+    const t = setTimeout(() => { if (!engine.myLoc || Date.now() - engine.myLoc.ts > 60_000) set('Joylashuv aniqlanmayapti.'); }, 40_000);
     const stop = watchGps(p => {
-      setErr(null); setNoFix(false); (engine as any).gpsError = undefined;
-      const prev = engine.myLoc;
-      const moved = prev ? distanceM(prev, p) : 1e9;
+      set(null);
+      const prev = engine.myLoc, moved = prev ? distanceM(prev, p) : 1e9;
       engine.myLoc = p;
       if (Date.now() - last.current > 15_000 || moved > 40) { last.current = Date.now(); engine.sendLoc(p); engine.changed(); }
-    }, e => { setErr(e); (engine as any).gpsError = e; engine.changed(); });
+    }, set);
     return () => { clearTimeout(t); stop(); };
   }, [run]);
-  if (!err && !noFix) return null;
+  if (!e.gpsError || page === 'route' || page === '') return null; // "Yo'l" sahifasida xarita ustida chiqadi
+  return <div className="fixed inset-x-0 bottom-[64px] lg:bottom-0 z-40 p-3 safe-b"><GpsWarn /></div>;
+}
+
+function GpsWarn() {
+  const e = useEngine(); if (!e.gpsError) return null;
   return (
-    <div className="fixed inset-0 z-[95] bg-base-100 flex flex-col items-center justify-center p-8 text-center safe-t">
-      <div className="size-24 rounded-[2rem] bg-error/12 text-error grid place-items-center mb-5 animate-pulse"><MapPin size={46} /></div>
-      <h1 className="text-2xl font-extrabold">GPS yoqilmagan</h1>
-      <p className="opacity-70 mt-2 max-w-xs">{err ?? 'Joylashuv aniqlanmayapti.'} Dastavchik uchun GPS doim yoqilgan bo‘lishi shart — novvoyxona va do‘konlar sizni xaritada ko‘rib turadi.</p>
-      <ol className="text-sm text-left mt-5 space-y-1.5 opacity-80 list-decimal list-inside">
-        <li>Telefonda <b>Joylashuv (GPS)</b> ni yoqing</li>
-        <li>NOVOY’ga <b>“Har doim ruxsat”</b> bering</li>
-        <li>Pastdagi “Qayta tekshirish” ni bosing</li>
-      </ol>
-      <div className="flex flex-col gap-2 w-full max-w-xs mt-6">
-        <button className="btn btn-primary btn-lg rounded-2xl" onClick={() => setRun(r => r + 1)}>Qayta tekshirish</button>
-        <button className="btn rounded-2xl" onClick={() => openLocationSettings()}>Sozlamalarni ochish</button>
-      </div>
+    <div className="alert alert-warning rounded-2xl shadow-lg py-2 px-3 flex items-center gap-2 text-left">
+      <MapPin size={20} className="shrink-0" />
+      <div className="grow min-w-0"><div className="font-extrabold text-sm">GPS ishlamayapti</div><div className="text-xs">{e.gpsError} Yozishda davom eting.</div></div>
+      <button className="btn btn-sm h-12 px-3" onClick={() => openLocationSettings()}>Sozlash</button>
+      <button className="btn btn-sm h-12 px-3 btn-neutral" onClick={() => e.gpsRetry?.()}>Qayta</button>
     </div>
   );
 }
 
-export default function Route() {
-  const e = useEngine(); const s = e.state; const me = e.me!;
-  const [deliver, setDeliver] = useState<{ shopId: string; order?: Order } | null>(null);
-  const [walk, setWalk] = useState(false);
-  const announced = useRef(new Set<string>());
-  const pos = e.myLoc;
-  const orders = openOrders(s).filter(o => o.courierId === me.id || (!o.courierId && s.shops[o.shopId]?.courierId === me.id));
-  const unassigned = openOrders(s).filter(o => !o.courierId && !s.shops[o.shopId]?.courierId);
-  const stops = useMemo(() => orders.map(o => ({ o, shop: s.shops[o.shopId], d: pos && s.shops[o.shopId]?.lat ? distanceM(pos, { lat: s.shops[o.shopId].lat!, lng: s.shops[o.shopId].lng! }) : null }))
-    .sort((a, b) => (a.d ?? 1e12) - (b.d ?? 1e12)), [e.ver]);
-  const next = stops[0];
-  useEffect(() => {
-    if (next?.d != null && next.d < 150 && !announced.current.has(next.o.id)) { announced.current.add(next.o.id); speak(`${next.shop?.name} do‘koniga yetib keldingiz. ${sumQty(next.o.items)} ta non.`); }
-  }, [next?.d]);
-  const markers: Marker[] = stops.filter(x => x.shop?.lat).map((x, i) => ({ id: x.o.id, lat: x.shop!.lat!, lng: x.shop!.lng!, color: i === 0 ? '#bd6f12' : '#8a7a68', emoji: String(i + 1), label: `${x.shop!.name} · ${sumQty(x.o.items)} ta` }));
-  if (pos) markers.push({ id: 'me', lat: pos.lat, lng: pos.lng, color: '#0f7f62', emoji: '🚚', label: 'Siz', pulse: true });
-  const gpsErr = (e as any).gpsError as string | undefined;
+const AKEY = 'novoy.arrive';
+const loadArrive = (uid: string): ArriveState => {
+  try { const x = JSON.parse(localStorage.getItem(AKEY) ?? 'null'); if (x?.uid === uid && x.s?.marks) return { ...x.s, win: [] }; } catch { /* buzuq yozuv */ }
+  return newArrive(dayKey(Date.now()));
+};
 
-  return (
-    <Page title="Yo‘l" sub={`${orders.length} ta manzil · mashinada ${carTotal(s, me.id)} ta`} actions={<button className="btn btn-sm" onClick={() => setWalk(true)}><Plus size={16} />Buyurtmasiz</button>}>
-      {!pos && <div className="alert rounded-2xl py-2.5 text-sm"><MapPin size={18} />{gpsErr ?? 'Joylashuv aniqlanmoqda… GPS’ni yoqing va ruxsat bering.'}</div>}
-      {next ? <div className="hero-grad rounded-[1.5rem] p-5">
-        <div className="text-xs font-bold opacity-80">Keyingi manzil{next.d != null && ` · ${next.d < 1000 ? Math.round(next.d) + ' m' : (next.d / 1000).toFixed(1) + ' km'}`}</div>
-        <div className="text-2xl font-extrabold mt-0.5">{next.shop?.name}</div>
-        <div className="text-sm opacity-85">{next.shop?.address}</div>
-        <div className="mt-2 font-semibold">{lines(s, next.o.items)}</div>
-        {next.o.note && <div className="text-sm opacity-85 mt-1">📝 {next.o.note}</div>}
-        <div className="flex gap-2 mt-4">
-          {next.shop?.lat && <a className="btn bg-white/20 border-0 text-white grow" target="_blank" href={`https://yandex.uz/maps/?rtext=${pos ? pos.lat + ',' + pos.lng : ''}~${next.shop.lat},${next.shop.lng}&rtt=auto`}><Navigation size={17} />Yo‘l</a>}
-          {next.shop?.phone && <a className="btn bg-white/20 border-0 text-white btn-square" href={'tel:+' + next.shop.phone}><Phone size={17} /></a>}
-          <button className="btn bg-white text-primary border-0 grow" onClick={() => setDeliver({ shopId: next.o.shopId, order: next.o })}><CheckCircle2 size={17} />Yetkazish</button>
-        </div>
-      </div> : <Card><Empty title="Hammasi yetkazildi" text="Yangi buyurtma kelsa shu yerda chiqadi" icon={<CheckCircle2 size={26} />} /></Card>}
-      {markers.length > 0 && <Card pad={false}><div className="p-3"><Suspense fallback={<div className="h-[300px] skeleton" />}><MapView markers={markers} height={300} /></Suspense></div></Card>}
-      {stops.length > 1 && <Card title="Barcha manzillar">
-        <div className="divide-y divide-base-300/60">{stops.map((x, i) => (
-          <div key={x.o.id} className="flex items-center gap-3 py-2.5">
-            <span className={cx('size-8 rounded-full grid place-items-center font-extrabold text-sm', i === 0 ? 'bg-primary text-primary-content' : 'bg-base-200')}>{i + 1}</span>
-            <div className="grow min-w-0"><div className="font-bold truncate">{x.shop?.name}</div><div className="text-xs opacity-60 truncate">{lines(s, x.o.items)}{x.d != null && ` · ${(x.d / 1000).toFixed(1)} km`}</div></div>
-            <button className="btn btn-sm btn-primary" onClick={() => setDeliver({ shopId: x.o.shopId, order: x.o })}>Yetkazish</button>
-          </div>))}</div>
-      </Card>}
-      {unassigned.length > 0 && <Card title="Biriktirilmagan buyurtmalar"><div className="divide-y divide-base-300/60">{unassigned.map(o => <div key={o.id} className="flex items-center gap-3 py-2"><div className="grow"><div className="font-bold">{s.shops[o.shopId]?.name}</div><div className="text-xs opacity-60">{lines(s, o.items)}</div></div><button className="btn btn-xs" onClick={() => setDeliver({ shopId: o.shopId, order: o })}>Olaman</button></div>)}</div></Card>}
-      <div className="flex justify-between text-xs opacity-60 px-1"><span>{pos ? `GPS ✓ · ${ago(pos.ts)}${pos.acc ? ` · ±${Math.round(pos.acc)} m` : ''}` : 'GPS yo‘q'}</span><button className="flex items-center gap-1" onClick={() => speak('Ovoz ishlayapti')}><Volume2 size={13} />Ovoz sinovi</button></div>
-      <DeliverSheet v={deliver} onClose={() => setDeliver(null)} />
-      <Sheet open={walk} onClose={() => setWalk(false)} title="Buyurtmasiz yetkazish">
-        <div className="divide-y divide-base-300/60">{shopsOf(s).map(x => <button key={x.id} className="flex justify-between w-full py-3 text-left" onClick={() => { setWalk(false); setDeliver({ shopId: x.id }); }}><span className="font-bold">{x.name}</span><span className="num text-sm opacity-60">{som(s.shopDebt[x.id] ?? 0)}</span></button>)}</div>
-      </Sheet>
-    </Page>
-  );
+/** Yo'l davomida ekran o'chmasin (qurilma qo'llamasa, jim o'tadi) */
+function useAwake() {
+  useEffect(() => {
+    let lock: { release(): Promise<void> } | null = null, dead = false;
+    const on = async () => {
+      try { if (document.hidden) return; const l = await (navigator as any).wakeLock?.request('screen'); if (dead) l?.release(); else lock = l ?? null; } catch { /* ruxsat yo'q */ }
+    };
+    on(); document.addEventListener('visibilitychange', on);
+    return () => { dead = true; document.removeEventListener('visibilitychange', on); lock?.release().catch(() => {}); };
+  }, []);
 }
 
-export function DeliverSheet({ v, onClose }: { v: { shopId: string; order?: Order } | null; onClose: () => void }) {
-  const e = useEngine(); const s = e.state;
-  const [qty, setQty] = useState<Record<string, number>>({});
-  const [ret, setRet] = useState<Record<string, number>>({});
-  const [mode, setMode] = useState<'today' | 'full' | 'part' | 'debt'>('today');
-  const [method, setMethod] = useState<PayMethod>('cash');
-  const [paidIn, setPaidIn] = useState<number | ''>('');
-  const [note, setNote] = useState('');
-  const [showRet, setShowRet] = useState(false);
-  const [lastV, setLastV] = useState<typeof v>(null);
-  if (v !== lastV) { setLastV(v); setQty(Object.fromEntries((v?.order?.items ?? []).map(i => [i.breadId, i.qty]))); setRet({}); setMode('today'); setPaidIn(''); setNote(''); setShowRet(false); }
-  if (!v) return null;
-  const shop = s.shops[v.shopId];
-  const items: Line[] = Object.entries(qty).filter(([, q]) => q > 0).map(([breadId, q]) => ({ breadId, qty: q, price: priceFor(s, v.shopId, breadId) }));
-  const returned: Line[] = Object.entries(ret).filter(([, q]) => q > 0).map(([breadId, q]) => ({ breadId, qty: q, price: priceFor(s, v.shopId, breadId) }));
-  const today = items.reduce((a, i) => a + i.qty * i.price, 0) - returned.reduce((a, i) => a + i.qty * i.price, 0);
-  const prev = s.shopDebt[v.shopId] ?? 0;
-  const due = Math.max(prev + today, 0);
-  const paid = mode === 'today' ? Math.max(Math.min(today, due), 0) : mode === 'full' ? due : mode === 'debt' ? 0 : Math.min(Number(paidIn) || 0, due);
-  const car = s.courierStock[e.me!.id] ?? {};
-  const save = () => {
-    if (!items.length && !returned.length) return e.toast('Non sonini kiriting', 'err');
-    const ok = e.emit({ type: 'delivery.complete', shopId: v.shopId, orderId: v.order?.id, items, returned: returned.length ? returned : undefined, paid, method: paid ? method : 'debt', note: note.trim() || undefined });
-    if (ok) { e.toast('Yetkazildi ✓'); onClose(); }
+export default function Route() {
+  const e = useEngine(); const s = e.state; const me = e.me!;
+  const today = dayKey(Date.now());
+  const [visit, setVisit] = useState<Visit | null>(null);
+  const [take, setTake] = useState<Visit | null>(null);
+  const [gate, setGate] = useState<Visit | null>(null); // yuk tasdiqlangach ochiladi
+  const [pick, setPick] = useState<string[] | null>(null);
+  const [list, setList] = useState(false);
+  const [pos, setPos] = useState(e.myLoc);
+  const { wait } = useMoves();
+  useAwake();
+
+  // ---- bugungi ro'yxat ----
+  const { stops, rest, done, free } = useMemo(() => {
+    const due = openOrders(s).filter(o => !(o.forDate && o.forDate > today) && s.shops[o.shopId]);
+    const mine = due.filter(o => o.courierId === me.id || (!o.courierId && s.shops[o.shopId].courierId === me.id));
+    const visited = new Set<string>();
+    for (const x of e.history()) if (x.type === 'delivery.complete' && dayKey(x.ts) === today && !s.reversed[x.id]) visited.add(x.shopId);
+    const withOrder = new Set(mine.map(o => o.shopId));
+    return {
+      stops: mine.map(o => ({ o, shop: s.shops[o.shopId] })),
+      rest: shopsOf(s).filter(x => x.courierId === me.id && !visited.has(x.id) && !withOrder.has(x.id)),
+      done: shopsOf(s).filter(x => visited.has(x.id) && !withOrder.has(x.id)),
+      free: due.filter(o => !o.courierId && !s.shops[o.shopId].courierId),
+    };
+  }, [e.ver]);
+  const at = pos ?? e.myLoc;
+  const dist = (x: { lat?: number; lng?: number }) => (at && x.lat ? distanceM(at, { lat: x.lat, lng: x.lng! }) : null);
+  const sorted = [...stops].sort((a, b) => (dist(a.shop) ?? 1e12) - (dist(b.shop) ?? 1e12));
+  const next = sorted[0], nextD = next ? dist(next.shop) : null;
+  const order = sorted.map(x => x.o.id).join();
+  const pins = useMemo<Pin[]>(() => {
+    const p = new Map<string, Pin>();
+    const put = (x: { id: string; lat?: number; lng?: number; name: string }, kind: Pin['kind'], n?: number) => { if (x.lat && !p.has(x.id)) p.set(x.id, { id: x.id, lat: x.lat, lng: x.lng!, name: x.name, kind, n }); };
+    sorted.forEach((x, i) => put(x.shop, i ? 'order' : 'next', i + 1));
+    rest.forEach(x => put(x, 'idle')); done.forEach(x => put(x, 'done'));
+    return [...p.values()];
+  }, [e.ver, order]);
+
+  // ---- ochish: avval yuk tasdig'i, keyin do'kon ----
+  const start = (v: Visit) => {
+    setList(false); setPick(null);
+    if (s.settings.flow && wait.length) { setGate(v); e.openMove = wait[0].id; e.toast('Avval olgan noningizni tasdiqlang', 'info'); return; }
+    if (s.settings.flow && !carTotal(s, me.id)) return setTake(v);
+    setVisit(v);
   };
+  const orderOf = (shopId: string): Order | undefined => stops.find(x => x.o.shopId === shopId)?.o;
+  const openShop = (shopId: string, auto = false) => start({ shopId, order: orderOf(shopId), auto });
+  useEffect(() => {
+    if (!gate) return;
+    if (!wait.length) { const v = gate; setGate(null); if (carTotal(s, me.id)) setVisit(v); else setTake(v); } else if (!e.openMove) setGate(null);
+  }, [gate, wait.length, e.openMove]);
+
+  // ---- yetib kelish ----
+  const arr = useRef<ArriveState | null>(null); arr.current ??= loadArrive(me.id);
+  const targets: Stop[] = [
+    ...stops.filter(x => x.shop.lat).map(x => ({ id: x.shop.id, lat: x.shop.lat!, lng: x.shop.lng!, order: x.o.id })),
+    ...rest.filter(x => x.lat).map(x => ({ id: x.id, lat: x.lat!, lng: x.lng! })),
+  ];
+  const live = useRef({ targets, openShop, visit, busy: false });
+  live.current = { targets, openShop, visit, busy: !!(visit || take || gate || pick) };
+  const saveArr = () => { const { win: _w, ...r } = arr.current!; localStorage.setItem(AKEY, JSON.stringify({ uid: me.id, s: r })); };
+  useEffect(() => watchGps(p => {
+    setPos(p); engine.myLoc = p;
+    const cur = live.current;
+    const r = step(arr.current!, p, cur.targets, dayKey(Date.now()), cur.busy || !!document.querySelector('dialog[open]'));
+    arr.current = r.state;
+    if (!r.action) return;
+    saveArr();
+    if (r.action.type === 'open') {
+      speak(`${engine.state.shops[r.action.ids[0]]?.name ?? 'Do‘kon'}. Yetib keldingiz.`);
+      if (r.action.ids.length > 1) setPick(r.action.ids); else cur.openShop(r.action.ids[0], true);
+    } else { // ketdi: son kiritilmagan bo'lsa oyna o'zi yopiladi
+      const id = r.action.id;
+      if (cur.visit?.auto && cur.visit.shopId === id && readDraft()?.shopId !== id) setVisit(null);
+      setPick(x => (x?.includes(id) ? null : x));
+    }
+  }, () => { /* xabarni CourierTracker beradi */ }, true), []);
+  /** "Hozir emas": bugun shu zakaz uchun o'zi ochilmaydi */
+  const mute = (v: { shopId: string; order?: Order }) => { arr.current = later(arr.current!, { id: v.shopId, order: v.order?.id }); saveArr(); };
+
+  const still = !!at && Date.now() - at.ts < 60_000 && (at.speed ?? 0) < 2;
+  const near = !visit && !pick && still ? targets.map(x => ({ x, d: distanceM(at!, x) })).filter(y => y.d < 80).sort((a, b) => a.d - b.d)[0]?.x : undefined;
+  const draft = visit ? null : readDraft();
+  const row = (key: string, id: string, sub: string, badge: string, on: () => void, act = 'Non berish') => (
+    <div key={key} className="flex items-center gap-3 py-2.5">
+      <span className="size-9 rounded-full bg-base-200 grid place-items-center font-extrabold text-sm shrink-0">{badge}</span>
+      <div className="grow min-w-0"><div className="font-bold truncate">{s.shops[id]?.name}</div><div className="text-xs opacity-65">{sub}{!s.shops[id]?.lat && ' · joyi belgilanmagan'}</div></div>
+      <button className="btn btn-primary h-12" onClick={on}>{act}</button>
+    </div>);
+
   return (
-    <Sheet open onClose={onClose} title={`Yetkazish: ${shop?.name ?? ''}`} footer={<button className="btn btn-primary btn-lg w-full rounded-2xl" onClick={save}><CheckCircle2 size={20} />Yetkazildi · {som(paid)} so‘m olindi</button>}>
-      <div className="divide-y divide-base-300/60">{breadsOf(s).map(b => (
-        <div key={b.id} className="flex items-center gap-3 py-2"><span className="size-2.5 rounded-full" style={{ background: b.color }} /><div className="grow min-w-0"><div className="font-bold text-sm">{b.name}</div><div className="text-xs opacity-55 num">{som(priceFor(s, v.shopId, b.id))} · mashinada {car[b.id] ?? 0}</div></div><Stepper value={qty[b.id] ?? 0} onChange={q => setQty({ ...qty, [b.id]: q })} /></div>
-      ))}</div>
-      <button className="btn btn-sm btn-ghost" onClick={() => setShowRet(!showRet)}>↩ Qaytgan non {sumQty(returned) ? `(${sumQty(returned)})` : ''}</button>
-      {showRet && <div className="rounded-2xl bg-base-200 p-2 divide-y divide-base-300/60">{breadsOf(s).map(b => <div key={b.id} className="flex items-center gap-3 py-1.5 px-1"><span className="grow text-sm font-semibold">{b.name}</span><Stepper value={ret[b.id] ?? 0} onChange={q => setRet({ ...ret, [b.id]: q })} /></div>)}</div>}
-      <div className="rounded-2xl bg-base-200 p-4 space-y-1.5 text-sm">
-        <div className="flex justify-between"><span className="opacity-70">Bugungi summa</span><b className="num">{som(today)}</b></div>
-        <div className="flex justify-between"><span className="opacity-70">Oldingi qarz</span><b className="num">{som(prev)}</b></div>
-        <div className="flex justify-between text-base pt-1 border-t border-base-300"><span className="font-bold">Jami to‘lanishi kerak</span><b className="num text-lg">{som(due)}</b></div>
+    <div className="relative overflow-hidden isolate h-[calc(100dvh-120px)] lg:h-dvh min-h-[420px]">
+      <Suspense fallback={<div className="absolute inset-0 skeleton" />}><DriveMap pins={pins} me={at} onTap={id => openShop(id)} /></Suspense>
+
+      <div className="absolute inset-x-0 top-0 p-3 z-10 space-y-2 pointer-events-none [&>*]:pointer-events-auto">
+        <div className="flex justify-between gap-2 pointer-events-none! [&>*]:pointer-events-auto">
+          <span className="panel px-4 h-12 flex items-center font-bold text-sm shadow-lg">Mashinada {carTotal(s, me.id)} ta</span>
+          <button className="btn h-12 shadow-lg" onClick={() => setList(true)}><List size={18} />{stops.length + rest.length} do‘kon</button>
+        </div>
+        <GpsWarn />
+        {draft && s.shops[draft.shopId] && <div className="panel shadow-lg pl-4 pr-1 py-1 flex items-center gap-1 text-sm font-semibold">
+          <span className="grow min-w-0 truncate">Tugatilmagan: {s.shops[draft.shopId].name}</span>
+          <button className="btn btn-ghost h-12 px-2" onClick={() => { dropDraft(); e.changed(); }}>O‘chirish</button>
+          <button className="btn btn-primary h-12 px-3" onClick={() => { const o = s.orders[draft.orderId ?? '']; start({ shopId: draft.shopId, order: o && (o.status === 'new' || o.status === 'assigned') ? o : undefined }); }}>Ochish</button>
+        </div>}
       </div>
-      <Seg value={mode} onChange={setMode} items={[['today', 'Bugungisi'], ['full', 'To‘liq'], ['part', 'Qisman'], ['debt', 'Qarzga']]} />
-      {mode === 'part' && <MoneyInput value={paidIn} onChange={setPaidIn} placeholder="Qancha oldingiz" />}
-      {paid > 0 && <Field label="To‘lov turi"><div className="grid grid-cols-4 gap-2">{(['cash', 'card', 'click', 'payme'] as const).map(m => <button key={m} className={cx('btn btn-sm', method === m && 'btn-primary')} onClick={() => setMethod(m)}>{PAY_LABEL[m]}</button>)}</div></Field>}
-      <div className="flex justify-between font-bold"><span>Qolgan qarz</span><span className={cx('num', due - paid > 0 ? 'text-error' : 'text-success')}>{som(due - paid)} so‘m</span></div>
-      <input className="input" value={note} onChange={x => setNote(x.target.value)} placeholder="Izoh (ixtiyoriy)" />
-    </Sheet>
+
+      <div className="absolute inset-x-0 bottom-0 z-10 p-3 space-y-2 pointer-events-none [&>*]:pointer-events-auto">
+        {near && near.id !== next?.shop.id && <button className="btn w-full h-12 shadow-lg" onClick={() => openShop(near.id)}>{s.shops[near.id]?.name} yonidamisiz?</button>}
+        <div className="panel shadow-xl p-4">
+          {next ? <>
+            <div className="flex items-baseline gap-2"><span className="text-xs font-bold opacity-65 shrink-0">Keyingi</span><b className="text-lg truncate grow">{next.shop.name}</b>{nextD != null && <span className="num text-sm font-bold shrink-0">{km(nextD)}</span>}</div>
+            <div className="text-sm font-semibold truncate">{lines(s, next.o.items)}</div>
+            <div className="flex gap-2 mt-3">
+              {next.shop.phone && <a className="btn btn-square size-13" aria-label="Qo‘ng‘iroq" href={'tel:+' + next.shop.phone}><Phone size={18} /></a>}
+              {next.shop.lat && <a className="btn h-13 grow" target="_blank" rel="noreferrer" href={`https://yandex.uz/maps/?rtext=${at ? at.lat + ',' + at.lng : ''}~${next.shop.lat},${next.shop.lng}&rtt=auto`}><Navigation size={18} />Yo‘l</a>}
+              <button className="btn btn-primary h-13 grow" onClick={() => openShop(next.shop.id)}>Non berish</button>
+            </div>
+          </> : <div className="flex items-center gap-3">
+            <CheckCircle2 size={24} className="text-success shrink-0" />
+            <div className="grow min-w-0"><b className="block">{rest.length ? 'Zakazlar tugadi' : 'Hammasi yetkazildi'}</b><span className="text-xs opacity-65">{rest.length ? `${rest.length} ta doimiy do‘kon qoldi` : 'Yangi zakaz shu yerda chiqadi'}</span></div>
+            <button className="btn btn-primary h-13" onClick={() => setList(true)}>Non berish</button>
+          </div>}
+        </div>
+      </div>
+
+      <Sheet open={list} onClose={() => setList(false)} title="Do‘konlar">
+        <div className="divide-y divide-base-300/60">
+          {sorted.map((x, i) => row(x.o.id, x.shop.id, lines(s, x.o.items), String(i + 1), () => start({ shopId: x.shop.id, order: x.o })))}
+          {free.map(o => row(o.id, o.shopId, `Biriktirilmagan · ${sumQty(o.items)} ta`, '!', () => start({ shopId: o.shopId, order: o }), 'Olaman'))}
+          {rest.map(x => row(x.id, x.id, 'Bugun borilmagan', '○', () => start({ shopId: x.id })))}
+          {shopsOf(s).filter(x => !sorted.some(y => y.shop.id === x.id) && !rest.includes(x)).map(x => row('z' + x.id, x.id, done.includes(x) ? 'Bugun berildi' : 'Zakazsiz', done.includes(x) ? '✓' : '·', () => start({ shopId: x.id })))}
+        </div>
+      </Sheet>
+      <Sheet open={!!pick} onClose={() => { pick?.forEach(id => mute({ shopId: id, order: orderOf(id) })); setPick(null); }} title="Qaysi do‘kon?">
+        {pick?.map(id => <button key={id} className="btn btn-lg w-full rounded-2xl justify-start" onClick={() => openShop(id, true)}>{s.shops[id]?.name}</button>)}
+      </Sheet>
+      {take && <TakeSheet onClose={() => { mute(take); setTake(null); }} onDone={() => { const v = take; setTake(null); setVisit(v); }} />}
+      {visit && <DeliverSheet key={visit.shopId + (visit.order?.id ?? '')} v={visit} onClose={() => { mute(visit); setVisit(null); }} onSaved={() => setVisit(null)} />}
+    </div>
   );
 }
