@@ -46,7 +46,7 @@ Barcha rollarda: chat (matn, rasm, ovozli xabar), ilova ichida audio qo‘ng‘i
 
 **Do‘konlar o‘zi ro‘yxatdan o‘tadi:** kirish oynasida **“Do‘kon akkaunti ochish”** tugmasini bosib, novvoyxona kodini, do‘kon nomini, telefonini, parolini va joylashuvini kiritadi. Kodni admin **Sozlamalar → Do‘konlar uchun kod** bo‘limida beradi va istalgan vaqtda o‘zgartira oladi. Do‘kon faqat o‘z do‘koni uchun non buyurtma qila oladi, chati faqat dastavchik va admin bilan. Bitta akkauntga 4 tagacha filial qo‘shiladi.
 
-**Dastavchik GPS’i doim yoqiq:** ilova fonda yoki yopiq bo‘lsa ham joylashuv yuboriladi (telefonda “NOVOY dastavka” bildirishnomasi turadi). GPS o‘chirilsa yoki ruxsat berilmasa, ilova bloklanadi. Admin xaritada “GPS ma’lumoti kelmayapti” ogohlantirishini ko‘radi.
+**Dastavchik GPS’i doim yoqiq:** ilova fonda yoki yopiq bo‘lsa ham joylashuv yuboriladi (telefonda “NOVOY dastavka” bildirishnomasi turadi). GPS o‘chirilsa yoki ruxsat berilmasa, ilova ogohlantiradi, yozuvlar “GPSsiz” deb belgilanadi. Admin xaritada “GPS ma’lumoti kelmayapti” ogohlantirishini ko‘radi.
 
 **Obuna:** to‘lov muddatidan 3 kun oldin egasiga yopilmaydigan ogohlantirish chiqadi. Muddat o‘tgach 2 kun muhlat beriladi, keyin egasi va barcha xodimlari bloklanadi. To‘lov qilinsa, darhol ochiladi.
 

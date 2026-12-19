@@ -16,4 +16,7 @@ walk(path.join(root, 'dist'));
 const out = VERCEL ? path.join(root, 'dist', 'app', `bundle-${version}.zip`) : path.join(process.env.NOVOY_DATA ?? path.join(root, 'data'), 'app', `bundle-${version}.zip`);
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, zipSync(files, { level: 9 }));
+// APK saytga alohida qo'yiladi (yangilanish paketi ichiga kirmaydi): /app/novoy-pos.apk
+const apk = path.join(root, 'apk', 'novoy-pos.apk');
+if (VERCEL && fs.existsSync(apk)) fs.copyFileSync(apk, path.join(path.dirname(out), 'novoy-pos.apk'));
 console.log(`✓ ${path.relative(root, out)} (${Math.round(fs.statSync(out).size / 1024)} KB)\n  Endi: Mega root → Yangilanishlar → v${version} → Yuborish`);

@@ -785,7 +785,7 @@ function payExtend(t, months, now = Date.now()) {
 // package.json
 var package_default = {
   name: "novoy-pos",
-  version: "3.3.0",
+  version: "3.3.1",
   private: true,
   type: "module",
   scripts: {

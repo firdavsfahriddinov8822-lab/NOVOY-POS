@@ -38,6 +38,13 @@ export async function applyUpdate(r: AppRelease, base: string, onProgress?: (p: 
   if (r.apkUrl) window.open(r.apkUrl.startsWith('http') ? r.apkUrl : base + r.apkUrl, '_system');
 }
 
+/** Ekranni yoqiq ushlab turish. Eski APK'da bu imkon yo'q — false qaytadi. */
+let awake: any = null;
+export async function keepAwake(on: boolean): Promise<boolean> {
+  if (!IS_NATIVE) return false;
+  try { awake ??= registerPlugin<any>('KeepAwake'); await awake.set({ on }); return true; } catch { return false; }
+}
+
 export type GpsError = string;
 export function watchGps(cb: (p: { lat: number; lng: number; acc?: number; speed?: number; ts: number }) => void, onErr: (e: GpsError) => void, fine = false): () => void {
   let stop = () => {};

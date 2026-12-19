@@ -4,7 +4,7 @@ import { useRoute } from '../../ui/store.ts';
 import { TakeSheet, useMoves } from '../../ui/Moves.tsx';
 import { Sheet } from '../../ui/kit.tsx';
 import { carTotal, openOrders, shopsOf, lines, sumQty } from '../../lib/sel.ts';
-import { distanceM, speak, watchGps, openLocationSettings } from '../../lib/native.ts';
+import { distanceM, speak, watchGps, openLocationSettings, keepAwake } from '../../lib/native.ts';
 import { step, later, newArrive, type ArriveState, type Stop } from '../../../shared/arrive.ts';
 import { dayKey, type Order } from '../../../shared/types.ts';
 import { DeliverSheet, readDraft, dropDraft, type Visit } from './Deliver.tsx';
@@ -59,10 +59,10 @@ function useAwake() {
   useEffect(() => {
     let lock: { release(): Promise<void> } | null = null, dead = false;
     const on = async () => {
-      try { if (document.hidden) return; const l = await (navigator as any).wakeLock?.request('screen'); if (dead) l?.release(); else lock = l ?? null; } catch { /* ruxsat yo'q */ }
+      try { if (document.hidden || (await keepAwake(true)) || dead) return; const l = await (navigator as any).wakeLock?.request('screen'); if (dead) l?.release(); else lock = l ?? null; } catch { /* ruxsat yo'q */ }
     };
     on(); document.addEventListener('visibilitychange', on);
-    return () => { dead = true; document.removeEventListener('visibilitychange', on); lock?.release().catch(() => {}); };
+    return () => { dead = true; document.removeEventListener('visibilitychange', on); lock?.release().catch(() => {}); keepAwake(false); };
   }, []);
 }
 
